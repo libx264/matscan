@@ -379,15 +379,20 @@ async fn perform_scan(
     // (PerfectRng::new asserts range != 0), so skip the send entirely.
     if target_count == 0 {
         println!("no targets to scan, skipping");
-        let mut shared_process_data = ctx.shared_process_data.lock();
-        process_results(
-            &mut shared_process_data,
-            start_time,
-            strategy,
-            strategy_picker,
-            0,
-        );
+        {
+            let mut shared_process_data = ctx.shared_process_data.lock();
+            process_results(
+                &mut shared_process_data,
+                start_time,
+                strategy,
+                strategy_picker,
+                0,
+            );
+        }
         // Keep loop cadence so all-empty strategies don't hot-loop the DB.
+        // Never hold shared_process_data across the await: process_pings takes
+        // the same blocking lock on the single tokio worker and would deadlock
+        // the sleep timer.
         let sleep_secs = ctx.config.sleep_secs.unwrap_or(10);
         if sleep_secs > 0 {
             println!("sleeping for {sleep_secs} seconds");
