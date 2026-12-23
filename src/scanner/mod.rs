@@ -543,6 +543,7 @@ impl ScanSession {
         let base_rate = max_packets_per_second;
         let mut throttler = Throttler::new(base_rate);
         let mut scan_paused = false;
+        let mut scan_yielding = false;
 
         let mut packets_sent: u64 = 0;
 
@@ -555,29 +556,48 @@ impl ScanSession {
 
         let mut packets_sent_last_print = 0;
         let mut last_print_time = Instant::now();
+        let mut last_network_log: Option<Instant> = None;
 
         loop {
             let effective_rate = network_monitor.effective_rate(base_rate);
             if network_monitor.is_enabled() {
-                let paused = effective_rate == 0;
-                if paused != scan_paused {
-                    if paused {
-                        println!(
-                            "network load {:.0}/{:.0} Mbps, pausing scan (rate 0 pps)",
-                            network_monitor.current_load_mbps(),
-                            network_monitor.limit_mbps()
-                        );
-                    } else {
-                        println!(
-                            "network load {:.0}/{:.0} Mbps, resuming scan (rate limit {effective_rate} pps)",
-                            network_monitor.current_load_mbps(),
-                            network_monitor.limit_mbps()
-                        );
+                let now_yielding = network_monitor.should_yield_to_other_traffic();
+                let paused = effective_rate == 0 && !now_yielding;
+                if now_yielding != scan_yielding || paused != scan_paused {
+                    let now = Instant::now();
+                    let should_log = last_network_log
+                        .is_none_or(|time| now.saturating_duration_since(time) >= Duration::from_secs(5));
+                    if should_log {
+                        if now_yielding {
+                            if effective_rate == 0 {
+                                println!(
+                                    "other network traffic detected, pausing scan (rate 0 pps)"
+                                );
+                            } else {
+                                println!(
+                                    "other network traffic detected, throttling scan to {effective_rate} pps"
+                                );
+                            }
+                        } else if paused {
+                            println!(
+                                "network load {:.0}/{:.0} Mbps, pausing scan (rate 0 pps)",
+                                network_monitor.current_load_mbps(),
+                                network_monitor.limit_mbps()
+                            );
+                        } else {
+                            println!(
+                                "resuming scan (rate limit {effective_rate} pps)"
+                            );
+                        }
+                        last_network_log = Some(now);
                     }
+                    scan_yielding = now_yielding;
                     scan_paused = paused;
                 }
             }
-            throttler.set_max_rate(effective_rate);
+            if throttler.max_rate() != effective_rate {
+                throttler.set_max_rate(effective_rate);
+            }
             // print info about packets per second every 5 seconds
             let time_since_last_print = Instant::now() - last_print_time;
             if packets_sent != 0 && time_since_last_print > Duration::from_secs(5) {
@@ -603,7 +623,14 @@ impl ScanSession {
                 println!(
                     "packets_sent = {packets_sent} ({packets_per_info}, throttler estimate: {throttler_packets_per_info})"
                 );
-                if network_monitor.is_enabled() {
+                if network_monitor.is_packet_limit_enabled() {
+                    println!(
+                        "packet limit: {} pps (current rate limit: {} pps)",
+                        network_monitor.packet_limit_pps(),
+                        throttler.max_rate()
+                    );
+                }
+                if network_monitor.is_bandwidth_enabled() {
                     println!(
                         "network load: {:.0}/{:.0} Mbps, scan rate limit: {} pps",
                         network_monitor.current_load_mbps(),
@@ -611,23 +638,36 @@ impl ScanSession {
                         throttler.max_rate()
                     );
                 }
+                if network_monitor.is_packet_priority_enabled() {
+                    if network_monitor.should_yield_to_other_traffic() {
+                        println!(
+                            "packet priority: yielding to other traffic ({} pps while active, current rate limit: {} pps)",
+                            network_monitor.packet_priority_rate_pps(),
+                            throttler.max_rate()
+                        );
+                    } else {
+                        println!("packet priority: no other traffic");
+                    }
+                }
 
                 packets_sent_last_print = packets_sent;
                 last_print_time = Instant::now();
             }
 
-            let mut batch_size = throttler.next_batch();
-            if packets_sent + batch_size > target_count {
-                batch_size = target_count - packets_sent;
-            }
-
-            // tight packet-sending loop
-            for _ in 0..batch_size {
-                let shuffled_index = self.rng.shuffle(packets_sent);
-                let destination_addr = self.ranges.index(shuffled_index as usize);
-                trace!("sending syn to {destination_addr}");
-                scanner_writer.send_syn(destination_addr, cookie(&destination_addr, seed));
-                packets_sent += 1;
+            // Send at most one packet per pacing interval, and re-check the
+            // dynamic packet priority after waiting so another program's
+            // traffic can preempt this packet.
+            if throttler.next_packet() {
+                let latest_rate = network_monitor.effective_rate(base_rate);
+                if latest_rate != throttler.max_rate() {
+                    throttler.set_max_rate(latest_rate);
+                } else if packets_sent < target_count {
+                    let shuffled_index = self.rng.shuffle(packets_sent);
+                    let destination_addr = self.ranges.index(shuffled_index as usize);
+                    trace!("sending syn to {destination_addr}");
+                    scanner_writer.send_syn(destination_addr, cookie(&destination_addr, seed));
+                    packets_sent += 1;
+                }
             }
 
             if packets_sent >= target_count {

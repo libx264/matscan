@@ -108,24 +108,48 @@ async fn main() -> eyre::Result<()> {
 
     let mut firewall = matscan::firewall::IptablesGuard::install(&config.source_port);
     {
-        let rule = firewall.rule().to_vec();
+        let rules = firewall.rules();
         tokio::spawn(async move {
             let exit_code = wait_for_shutdown_signal().await;
-            eprintln!("received shutdown signal, removing iptables rule...");
-            matscan::firewall::remove_rule(&rule);
+            eprintln!("received shutdown signal, removing iptables rules...");
+            matscan::firewall::remove_rules(&rules);
             std::process::exit(exit_code);
         });
     }
     eprintln!("p0f spoofing profile: {:?}", config.p0f);
 
     let scanner = Scanner::new(&config);
-    let network_monitor =
-        NetworkMonitor::start(scanner.interface_name.clone(), config.network_limit_mbps);
+    let network_monitor = NetworkMonitor::start(
+        scanner.interface_name.clone(),
+        config.network_limit_mbps,
+        config.packet_limit_pps,
+        config.packet_priority,
+        Duration::from_millis(config.packet_priority_cooldown_ms),
+        config.packet_priority_rate_pps,
+    );
     if network_monitor.is_enabled() {
         eprintln!(
-            "network auto-throttle: interface {} limit {} Mbps (paused at >=95% load)",
+            "network auto-throttle: interface {} (packet limit: {}, bandwidth limit: {} Mbps, packet priority: {})",
             scanner.interface_name,
-            network_monitor.limit_mbps()
+            if network_monitor.is_packet_limit_enabled() {
+                format!("{} pps", network_monitor.packet_limit_pps())
+            } else {
+                "off".to_string()
+            },
+            if network_monitor.is_bandwidth_enabled() {
+                format!("{}", network_monitor.limit_mbps())
+            } else {
+                "off".to_string()
+            },
+            if network_monitor.is_packet_priority_enabled() {
+                format!(
+                    "on, {} ms cooldown, {} pps while other traffic is active",
+                    config.packet_priority_cooldown_ms,
+                    network_monitor.packet_priority_rate_pps()
+                )
+            } else {
+                "off".to_string()
+            }
         );
     }
     let mut strategy_picker = StrategyPicker::default();

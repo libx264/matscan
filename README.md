@@ -60,15 +60,15 @@ source_port = { min = 49152, max = 65535 }
 
 The matching iptables `DROP` rule for the source port range is installed automatically on startup and removed when matscan stops (including Ctrl+C/SIGTERM). This prevents the kernel from replying with RST to incoming SYN-ACK packets.
 
-### Network bandwidth auto-throttling
+### Packet-level throttling and priority
 
-matscan shares the network with other services, so it monitors the default interface throughput and adapts the scan rate to the server's bandwidth limit (`network_limit_mbps`, default `1000` = 1 Gbps):
+matscan sends packets one at a time with pacing between every individual packet, never in bursts:
 
-- below 75% interface utilization (max of RX/TX): full configured `rate`
-- 75%–95%: scan rate is reduced linearly
-- at 95% and above: 0 pps (scanning is paused until traffic drops)
+- `packet_limit_pps` (default `2000`) is a hard packet-rate cap on top of `rate`: the effective rate is `min(rate, packet_limit_pps)`. Set it to `0` to disable the cap (packets are still paced individually at `rate`).
+- `network_limit_mbps` (default `1000` = 1 Gbps) monitors the default interface throughput: below 75% utilization the capped rate applies, from 75%–95% it is reduced linearly, and at 95% and above scanning pauses (`0 pps`). Set to `0` to disable bandwidth throttling.
+- `packet_priority` (default `true`) gives other programs' packets priority. matscan's SYNs are sent through an `AF_PACKET` raw socket and bypass the kernel IP stack, so `/proc/net/snmp` and `/proc/net/snmp6` count packets sent by other programs (sing-box, ssh, etc.) but not matscan's own packets. matscan checks these counters every 5 ms; as soon as another program sends even a single IP packet, scanning is throttled down to `packet_priority_rate_pps` (default `100`, still one packet at a time) for `packet_priority_cooldown_ms` (default `500` ms). The small retry rate allows scanning to keep making slow progress on a busy server without competing with other services; set `packet_priority_rate_pps = 0` to pause completely while other traffic is active. Set `packet_priority = false` (or `packet_priority_cooldown_ms = 0`) to disable packet priority.
 
-For example, when sing-box is using the full 1 Gbps link, matscan pauses completely instead of competing for bandwidth and causing packet loss. Set `network_limit_mbps = 0` to disable automatic throttling. The scanner send thread also runs with lower CPU priority (`nice 10`) and backs off instead of busy-spinning when the kernel send queue is full.
+The scanner send thread also runs with lower CPU priority (`nice 10`) and backs off instead of busy-spinning when the kernel send queue is full.
 
 You can also use the binary without the rest of the code as long as you put the `config.toml` and `exclude.conf` in the same directory as it.
 
@@ -108,4 +108,4 @@ Other forks (`ServerOverflow/matscan`, `colorcard/matscan`, etc.) were inspected
 
 - `p0f = "windows"` (default) makes outgoing SYN packets match Windows 10/11: IPv4 TTL 128, DF with non-zero incrementing IP IDs, TCP window 64240, window scale 8, options `mss,nop,ws,nop,nop,sok`, MSS 1460. Use `p0f = "off"` to disable.
 - `source_port` defaults to `{ min = 49152, max = 65535 }` (Windows dynamic port range).
-- The matching `iptables -A INPUT -p tcp --dport <range> -j DROP` rule is added on startup and removed on normal exit, SIGINT, and SIGTERM. There is no need to add a persistent rule manually.
+- The matching iptables rules are added on startup and removed on normal exit, SIGINT, and SIGTERM. Incoming TCP packets to the port range are dropped (to prevent kernel RSTs), except packets belonging to `ESTABLISHED`/`RELATED` connections of other programs. This is important because Linux's ephemeral port range (`32768-60999`) overlaps the Windows range used by matscan: without the conntrack `ACCEPT` rule, replies (SYN-ACK/data) for connections opened by sing-box from ports such as `50552` would be silently dropped and its new connections would time out. There is no need to add a persistent rule manually.
