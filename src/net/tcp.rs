@@ -2,6 +2,10 @@ use std::{
     fs,
     io::Write,
     net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket},
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -23,7 +27,11 @@ use super::{
     raw_sockets::RawSocket,
     tcp_template::{self, TemplatePacket},
 };
-use crate::{config::Config, net::tcp_template::TemplatePacketRepr, scanner::SourcePort};
+use crate::{
+    config::{Config, P0fProfile},
+    net::tcp_template::TemplatePacketRepr,
+    scanner::SourcePort,
+};
 
 pub const ETH_HEADER_LEN: usize = 14;
 
@@ -145,30 +153,67 @@ fn get_gateway_mac(interface_name: &str) -> Option<MacAddr> {
 }
 
 #[derive(Debug, Clone)]
-pub struct TcpFingerprint {}
-// TODO: make the fingerprint easily customizable
-#[allow(clippy::derivable_impls)]
-impl Default for TcpFingerprint {
-    fn default() -> Self {
-        Self {}
-    }
+pub struct TcpFingerprint {
+    /// Whether the IPv4 identification field should increment for each packet
+    /// (with non-zero values while DF is set), like Windows does.
+    pub increment_ip_id: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Fingerprint {
-    /// Link type
     pub mss: u16,
+    pub ttl: u8,
+    pub window: u16,
+    pub syn_options: Vec<TcpOption>,
     pub tcp: TcpFingerprint,
+}
+
+impl Fingerprint {
+    pub fn new(profile: P0fProfile, interface_mtu: usize) -> Self {
+        match profile {
+            P0fProfile::Windows => {
+                // Windows 10/11 signature, recognized by p0f as Windows:
+                // IPv4 TTL 128, DF + non-zero incrementing IP ID, TCP window
+                // 64240, wscale 8, options mss,nop,ws,nop,nop,sok.
+                let mss = interface_mtu.saturating_sub(40).clamp(536, 1460) as u16;
+                Self {
+                    mss,
+                    ttl: 128,
+                    window: 64240,
+                    syn_options: vec![
+                        TcpOption::mss(mss),
+                        TcpOption::nop(),
+                        TcpOption::wscale(8),
+                        TcpOption::nop(),
+                        TcpOption::nop(),
+                        TcpOption::sack_perm(),
+                    ],
+                    tcp: TcpFingerprint {
+                        increment_ip_id: true,
+                    },
+                }
+            }
+            P0fProfile::Off => Self {
+                mss: 1360,
+                ttl: 64,
+                window: 32768,
+                syn_options: vec![
+                    TcpOption::mss(1360),
+                    TcpOption::nop(),
+                    TcpOption::nop(),
+                    TcpOption::sack_perm(),
+                ],
+                tcp: TcpFingerprint {
+                    increment_ip_id: false,
+                },
+            },
+        }
+    }
 }
 
 impl Default for Fingerprint {
     fn default() -> Self {
-        let mss = 1360;
-
-        Self {
-            mss,
-            tcp: Default::default(),
-        }
+        Self::new(P0fProfile::Windows, 1500)
     }
 }
 
@@ -191,6 +236,7 @@ pub struct StatelessTcpWriteHalf {
     socket: RawSocket,
 
     pub fingerprint: Fingerprint,
+    next_ip_id: Arc<AtomicU16>,
 
     template_syn_packet: TemplatePacket,
 
@@ -209,8 +255,7 @@ pub struct StatelessTcpReadHalf {
 impl StatelessTcp {
     /// Create a new stateless TCP instance.
     ///
-    /// For the source port I usually do 61000 and then firewall it with
-    /// `iptables -A INPUT -p tcp --dport 61000 -j DROP`
+    /// The source port range is firewalled by `firewall::IptablesGuard`.
     pub fn new(config: &Config) -> Self {
         let interface = get_interface();
         println!("interface: {:?}", interface);
@@ -250,15 +295,23 @@ impl StatelessTcp {
             );
         }
 
-        #[cfg(feature = "benchmark")]
-        let mut mtu = 1000; // idk
         #[cfg(not(feature = "benchmark"))]
-        let mut mtu = socket.interface_mtu().unwrap();
+        let interface_mtu = socket.interface_mtu().unwrap();
+        #[cfg(feature = "benchmark")]
+        let interface_mtu = 1500;
+
+        let mut mtu = interface_mtu;
         if interface_mac.is_some() {
             mtu += ETH_HEADER_LEN;
         }
 
-        let fingerprint = Fingerprint::default();
+        let fingerprint = Fingerprint::new(config.p0f, interface_mtu);
+
+        let next_ip_id = if fingerprint.tcp.increment_ip_id {
+            rand::random::<u16>().max(1)
+        } else {
+            1
+        };
 
         let write_half = StatelessTcpWriteHalf {
             source_ip: interface_ipv4,
@@ -273,20 +326,17 @@ impl StatelessTcp {
 
             template_syn_packet: TemplatePacket::new(TemplatePacketRepr {
                 flags: TcpFlags::SYN,
-                window: 32768,
+                window: fingerprint.window,
                 urgent_ptr: 0,
-                options: vec![
-                    TcpOption::mss(fingerprint.mss),
-                    TcpOption::nop(),
-                    TcpOption::nop(),
-                    TcpOption::sack_perm(),
-                ],
+                options: fingerprint.syn_options.clone(),
+                ttl: fingerprint.ttl,
                 gateway_mac,
                 interface_mac,
                 source_addr: interface_ipv4,
             }),
 
             fingerprint,
+            next_ip_id: Arc::new(AtomicU16::new(next_ip_id)),
             simulate_tx_loss: config.debug.simulate_tx_loss,
         };
 
@@ -310,12 +360,26 @@ impl StatelessTcpWriteHalf {
         self.gateway_mac.is_some() && self.interface_mac.is_some()
     }
 
+    fn next_ip_id(&mut self) -> u16 {
+        if !self.fingerprint.tcp.increment_ip_id {
+            return 1;
+        }
+        loop {
+            let id = self.next_ip_id.fetch_add(1, Ordering::Relaxed);
+            if id != 0 {
+                return id;
+            }
+        }
+    }
+
     pub fn send_syn(&mut self, addr: SocketAddrV4, sequence: u32) {
+        let identification = self.next_ip_id();
         let packet = self.template_syn_packet.build(tcp_template::PacketRepr {
             dest_addr: *addr.ip(),
             dest_port: addr.port(),
             sequence,
             acknowledgement: 0,
+            identification,
             payload: &[],
             source_port: self.source_port.pick(sequence),
         });
@@ -424,7 +488,14 @@ impl StatelessTcpWriteHalf {
             repr.dest_addr, repr.dest_port, repr.flags
         );
 
-        let packet = build_tcp_packet(repr, self.gateway_mac, self.interface_mac, source_addr);
+        let packet = build_tcp_packet(
+            repr,
+            self.gateway_mac,
+            self.interface_mac,
+            source_addr,
+            self.fingerprint.ttl,
+            self.next_ip_id(),
+        );
         #[cfg(not(feature = "benchmark"))]
         self.socket.send_blocking(&packet);
     }
@@ -435,12 +506,15 @@ fn build_tcp_packet(
     gateway_mac: Option<MacAddr>,
     interface_mac: Option<MacAddr>,
     source_addr: SocketAddrV4,
+    ttl: u8,
+    identification: u16,
 ) -> Vec<u8> {
     let mut template = TemplatePacket::new(TemplatePacketRepr {
         flags: repr.flags,
         window: repr.window,
         urgent_ptr: repr.urgent_ptr,
         options: repr.options.to_vec(),
+        ttl,
         gateway_mac,
         interface_mac,
         source_addr: *source_addr.ip(),
@@ -452,6 +526,7 @@ fn build_tcp_packet(
             source_port: repr.source_port,
             sequence: repr.sequence,
             acknowledgement: repr.acknowledgement,
+            identification,
             payload: repr.payload,
         })
         .to_vec()

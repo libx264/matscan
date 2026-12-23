@@ -18,12 +18,24 @@ pub struct Config {
     #[serde(default)]
     pub sleep_secs: Option<u64>,
 
-    /// The port that we send packets from. You **must** firewall it, otherwise
-    /// your OS will drop connections immediately.
+    /// The port or range of ports that we send packets from.
     ///
-    /// This can be either a number like 61000 or a range like "61000-65535"
+    /// The range is firewalled automatically with an iptables DROP rule while
+    /// matscan is running so the OS doesn't reset incoming connections. The
+    /// rule is removed when matscan stops.
+    ///
+    /// This can be either a number like 61000 or a table like
+    /// `{ min = 49152, max = 65535 }`.
+    /// Defaults to the Windows dynamic port range 49152-65535.
     #[serde(default)]
     pub source_port: SourcePort,
+
+    /// TCP/IP fingerprint to spoof on outgoing packets (as seen by passive
+    /// fingerprinting tools like p0f).
+    ///
+    /// Supported profiles: `windows` (Windows 10/11, default) and `off`.
+    #[serde(default)]
+    pub p0f: P0fProfile,
 
     /// The maximum amount of time each scan will take. Defaults to 5 minutes.
     /// You should probably leave it as the default unless you're debugging
@@ -73,6 +85,24 @@ pub struct Config {
     /// Built-in web interface for browsing scan results.
     #[serde(default)]
     pub web: WebConfig,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum P0fProfile {
+    /// Windows 10/11: TTL 128, window 64240, window scale 8,
+    /// options mss,nop,ws,nop,nop,sok, DF with incrementing non-zero IP IDs.
+    #[default]
+    #[serde(
+        rename = "windows",
+        alias = "win10",
+        alias = "win11",
+        alias = "windows10",
+        alias = "windows11"
+    )]
+    Windows,
+    #[serde(alias = "none", alias = "disabled")]
+    Off,
 }
 
 fn default_web_bind_addr() -> String {

@@ -104,6 +104,19 @@ async fn main() -> eyre::Result<()> {
     if config.web.enabled {
         matscan::web::spawn_server(database.clone(), config.web.bind_addr.clone());
     }
+
+    let mut firewall = matscan::firewall::IptablesGuard::install(&config.source_port);
+    {
+        let rule = firewall.rule().to_vec();
+        tokio::spawn(async move {
+            let exit_code = wait_for_shutdown_signal().await;
+            eprintln!("received shutdown signal, removing iptables rule...");
+            matscan::firewall::remove_rule(&rule);
+            std::process::exit(exit_code);
+        });
+    }
+    eprintln!("p0f spoofing profile: {:?}", config.p0f);
+
     let scanner = Scanner::new(&config);
     let mut strategy_picker = StrategyPicker::default();
 
@@ -285,9 +298,30 @@ async fn main() -> eyre::Result<()> {
     has_ended.store(true, std::sync::atomic::Ordering::Relaxed);
     println!("finished writing, telling recv loop to stop...");
     recv_loop_thread.join().unwrap();
+    firewall.cleanup();
     println!("done");
 
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() -> i32 {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt =
+            signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
+        let mut terminate =
+            signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = interrupt.recv() => 130,
+            _ = terminate.recv() => 143,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        130
+    }
 }
 
 struct ScanContext {

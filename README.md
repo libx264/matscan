@@ -48,13 +48,17 @@ ALTER ROLE matscan superuser;
 
 To run matscan, use the following:
 ```sh
-# Firewall port 61000 so your OS doesn't close the connections
-# Note: You probably want to use something like iptables-persistent to save this across reboots
-iptables -A INPUT -p tcp --dport 61000 -j DROP
-
-# Run in release mode
+# Run in release mode (root is required for raw sockets, iptables rules, and DB setup)
 cargo b -r && sudo target/release/matscan
 ```
+
+matscan sends packets from the Windows ephemeral port range (`49152-65535`) by default and can spoof its TCP/IP stack fingerprint to look like Windows 10/11 to passive fingerprinting tools such as p0f:
+```toml
+p0f = "windows" # or "off"
+source_port = { min = 49152, max = 65535 }
+```
+
+The matching iptables `DROP` rule for the source port range is installed automatically on startup and removed when matscan stops (including Ctrl+C/SIGTERM). This prevents the kernel from replying with RST to incoming SYN-ACK packets.
 
 You can also use the binary without the rest of the code as long as you put the `config.toml` and `exclude.conf` in the same directory as it.
 
@@ -89,3 +93,9 @@ The interface binds to `127.0.0.1` by default and has no authentication, so don'
 This fork includes zero-target scan fixes from [Un1q32/matscan](https://github.com/Un1q32/matscan) (fixes the `perfect_rand` panic when a strategy returns no targets), a fixed `example-config.toml` (rescan filter now uses `filter_sql` instead of the removed MongoDB `[rescan2.filter]` table), a fixed default gateway MAC lookup (works on hosts with extra gateway routes such as cloud metadata routes, where `default-net` resolved the wrong next hop and raw packets were sent without an Ethernet header), and the built-in web interface.
 
 Other forks (`ServerOverflow/matscan`, `colorcard/matscan`, etc.) were inspected. Most of ServerOverflow's changes target the old MongoDB-based code and are already implemented or obsolete in the current Postgres rewrite; colorcard only changes CI runners/exclude lists.
+
+## p0f spoofing and source ports
+
+- `p0f = "windows"` (default) makes outgoing SYN packets match Windows 10/11: IPv4 TTL 128, DF with non-zero incrementing IP IDs, TCP window 64240, window scale 8, options `mss,nop,ws,nop,nop,sok`, MSS 1460. Use `p0f = "off"` to disable.
+- `source_port` defaults to `{ min = 49152, max = 65535 }` (Windows dynamic port range).
+- The matching `iptables -A INPUT -p tcp --dport <range> -j DROP` rule is added on startup and removed on normal exit, SIGINT, and SIGTERM. There is no need to add a persistent rule manually.

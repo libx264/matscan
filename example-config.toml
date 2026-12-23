@@ -7,9 +7,13 @@ rate = 100_000
 # sleeps after each scan so slow responses don't get attributed to the wrong strategy
 sleep_secs = 10
 
-# if you want to use more source ports then uncomment this:
-# source_port = { min = 61000, max = 65535 }
-# and run `iptables -A INPUT -p tcp --dport 61000:65535 -j DROP`
+# TCP/IP fingerprint spoofing (passive p0f-style): "windows" (Windows 10/11) or "off"
+p0f = "windows"
+
+# Outgoing source ports. The matching iptables DROP rule is installed on startup
+# and removed on shutdown automatically.
+# Default is the Windows dynamic port range:
+source_port = { min = 49152, max = 65535 }
 
 [target]
 addr = "matscan"

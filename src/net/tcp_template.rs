@@ -34,6 +34,7 @@ pub struct TemplatePacketRepr {
     pub window: u16,
     pub urgent_ptr: u16,
     pub options: Vec<TcpOption>,
+    pub ttl: u8,
 
     pub gateway_mac: Option<MacAddr>,
     pub interface_mac: Option<MacAddr>,
@@ -47,6 +48,7 @@ pub struct PacketRepr<'a> {
     pub source_port: u16,
     pub sequence: u32,
     pub acknowledgement: u32,
+    pub identification: u16,
     pub payload: &'a [u8],
 }
 
@@ -103,7 +105,7 @@ impl TemplatePacket {
         mutable_ipv4_packet.set_identification(1); // https://github.com/torvalds/linux/blob/master/net/ipv4/ip_output.c#L165
         mutable_ipv4_packet.set_flags(0b010); // please don't fragment :pleading_face:
         mutable_ipv4_packet.set_fragment_offset(0); // fragmentation is disabled so 0
-        mutable_ipv4_packet.set_ttl(64); // default unix ttl
+        mutable_ipv4_packet.set_ttl(repr.ttl);
         mutable_ipv4_packet.set_next_level_protocol(IpNextHeaderProtocols::Tcp);
         mutable_ipv4_packet.set_source(repr.source_addr);
         // mutable_ipv4_packet.set_destination(ipv4_packet.destination);
@@ -171,6 +173,7 @@ impl TemplatePacket {
         let mut mutable_ipv4_packet: MutableIpv4Packet =
             MutableIpv4Packet::new(&mut self.packet[self.eth_header_len..]).unwrap();
         mutable_ipv4_packet.set_destination(repr.dest_addr);
+        mutable_ipv4_packet.set_identification(repr.identification);
         mutable_ipv4_packet
             .set_total_length((IPV4_HEADER_LEN + self.tcp_header_len + repr.payload.len()) as u16);
 

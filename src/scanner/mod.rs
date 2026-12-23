@@ -47,12 +47,7 @@ impl Scanner {
     pub fn new(config: &Config) -> Self {
         let seed = rand::random::<u64>();
 
-        let mut client = StatelessTcp::new(config);
-
-        client.write.fingerprint.mss = client.write.mtu();
-        if client.write.has_ethernet_header() {
-            client.write.fingerprint.mss -= 40;
-        }
+        let client = StatelessTcp::new(config);
 
         Scanner {
             seed,
@@ -628,8 +623,9 @@ impl SourcePort {
         match self {
             SourcePort::Number(port) => *port,
             SourcePort::Range { min, max } => {
-                let range = max - min;
-                (seed % range as u32) as u16 + min
+                assert!(min <= max, "invalid source_port range: {min}-{max}");
+                let range = (*max as u32 - *min as u32) + 1;
+                (*min as u32 + seed % range) as u16
             }
         }
     }
@@ -640,10 +636,24 @@ impl SourcePort {
             SourcePort::Range { min, max } => *min <= port && port <= *max,
         }
     }
+
+    /// Return the port or inclusive `min:max` range description used in
+    /// iptables rules.
+    pub fn iptables_port_spec(&self) -> String {
+        match self {
+            SourcePort::Number(port) => port.to_string(),
+            SourcePort::Range { min, max } if min == max => min.to_string(),
+            SourcePort::Range { min, max } => format!("{min}:{max}"),
+        }
+    }
 }
 
 impl Default for SourcePort {
     fn default() -> Self {
-        SourcePort::Number(61000)
+        // Windows' default dynamic/ephemeral port range.
+        SourcePort::Range {
+            min: 49152,
+            max: 65535,
+        }
     }
 }
