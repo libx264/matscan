@@ -86,6 +86,6 @@ The interface binds to `127.0.0.1` by default and has no authentication, so don'
 
 ## Forks / fixes
 
-This fork includes zero-target scan fixes from [Un1q32/matscan](https://github.com/Un1q32/matscan) (fixes the `perfect_rand` panic when a strategy returns no targets), a fixed `example-config.toml` (rescan filter now uses `filter_sql` instead of the removed MongoDB `[rescan2.filter]` table), and the built-in web interface.
+This fork includes zero-target scan fixes from [Un1q32/matscan](https://github.com/Un1q32/matscan) (fixes the `perfect_rand` panic when a strategy returns no targets), a fixed `example-config.toml` (rescan filter now uses `filter_sql` instead of the removed MongoDB `[rescan2.filter]` table), a fixed default gateway MAC lookup (works on hosts with extra gateway routes such as cloud metadata routes, where `default-net` resolved the wrong next hop and raw packets were sent without an Ethernet header), and the built-in web interface.
 
 Other forks (`ServerOverflow/matscan`, `colorcard/matscan`, etc.) were inspected. Most of ServerOverflow's changes target the old MongoDB-based code and are already implemented or obsolete in the current Postgres rewrite; colorcard only changes CI runners/exclude lists.

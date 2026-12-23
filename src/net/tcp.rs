@@ -1,6 +1,8 @@
 use std::{
+    fs,
     io::Write,
-    net::{IpAddr, Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket},
+    thread,
     time::Duration,
 };
 
@@ -35,6 +37,111 @@ fn get_interface() -> NetworkInterface {
         .into_iter()
         .find(|i| i.name == interface_name)
         .unwrap()
+}
+
+fn parse_hex_ipv4(hex: &str) -> Option<Ipv4Addr> {
+    if hex.len() != 8 {
+        return None;
+    }
+    let byte = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
+    Some(Ipv4Addr::new(
+        byte(6..8)?,
+        byte(4..6)?,
+        byte(2..4)?,
+        byte(0..2)?,
+    ))
+}
+
+fn parse_mac(s: &str) -> Option<MacAddr> {
+    let parts: Vec<u8> = s
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    if parts.len() != 6 {
+        return None;
+    }
+    Some(MacAddr::new(
+        parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
+    ))
+}
+
+/// Find the IPv4 default gateway for an interface by reading `/proc/net/route`.
+///
+/// `default_net::get_default_gateway()` picks the last route with a non-zero
+/// gateway, which on hosts with extra routes (for example a cloud metadata
+/// route like `169.254.169.254 via 185.x.x.x`) can select a different next hop
+/// than the actual default gateway. Reading the default route explicitly
+/// avoids that.
+fn default_gateway_ipv4(interface_name: &str) -> Option<Ipv4Addr> {
+    let routes = fs::read_to_string("/proc/net/route").ok()?;
+    let mut best: Option<(u32, Ipv4Addr)> = None;
+    for line in routes.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 8 {
+            continue;
+        }
+        if fields[0] != interface_name
+            || fields[1] != "00000000"
+            || fields[2] == "00000000"
+            || fields[7] != "00000000"
+        {
+            continue;
+        }
+        let Some(gateway) = parse_hex_ipv4(fields[2]) else {
+            continue;
+        };
+        let metric = fields[6].parse::<u32>().unwrap_or(u32::MAX);
+        if best.is_none_or(|(best_metric, _)| metric < best_metric) {
+            best = Some((metric, gateway));
+        }
+    }
+    best.map(|(_, gateway)| gateway)
+}
+
+fn arp_mac(interface_name: &str, ip: Ipv4Addr) -> Option<MacAddr> {
+    let arp = fs::read_to_string("/proc/net/arp").ok()?;
+    let ip_str = ip.to_string();
+    for line in arp.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 6 || fields[0] != ip_str || fields[5] != interface_name {
+            continue;
+        }
+        let mac = parse_mac(fields[3])?;
+        if mac != MacAddr::new(0, 0, 0, 0, 0, 0) {
+            return Some(mac);
+        }
+    }
+    None
+}
+
+fn gateway_mac_from_proc(interface_name: &str) -> Option<MacAddr> {
+    let gateway = default_gateway_ipv4(interface_name)?;
+    if let Some(mac) = arp_mac(interface_name, gateway) {
+        return Some(mac);
+    }
+
+    // The ARP entry might not exist yet; trigger resolution with a UDP packet
+    // and wait briefly for the kernel to fill in `/proc/net/arp`.
+    if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+        let _ = socket.set_ttl(1);
+        let _ = socket.send_to(&[0u8; 1], (gateway, 80));
+    }
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(100));
+        if let Some(mac) = arp_mac(interface_name, gateway) {
+            return Some(mac);
+        }
+    }
+    None
+}
+
+fn get_gateway_mac(interface_name: &str) -> Option<MacAddr> {
+    gateway_mac_from_proc(interface_name).or_else(|| {
+        default_net::get_default_gateway()
+            .ok()
+            .map(|gateway| MacAddr::from(gateway.mac_addr.octets()))
+            .filter(|mac| *mac != MacAddr::new(0, 0, 0, 0, 0, 0))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -109,11 +216,7 @@ impl StatelessTcp {
         println!("interface: {:?}", interface);
 
         println!("{:?}", default_net::get_default_interface());
-        let gateway_mac = if let Ok(default_gateway) = default_net::get_default_gateway() {
-            Some(MacAddr::from(default_gateway.mac_addr.octets()))
-        } else {
-            None
-        };
+        let gateway_mac = get_gateway_mac(&interface.name);
 
         // Create a channel to receive on
         #[cfg(not(feature = "benchmark"))]
@@ -140,6 +243,12 @@ impl StatelessTcp {
         let mut socket = RawSocket::new(&interface.name).unwrap();
 
         let interface_mac = interface.mac;
+        if interface_mac.is_some() && gateway_mac.is_none() {
+            panic!(
+                "failed to resolve MAC address of the default gateway for interface {} (check `ip route` and `ip neigh`)",
+                interface.name
+            );
+        }
 
         #[cfg(feature = "benchmark")]
         let mut mtu = 1000; // idk
