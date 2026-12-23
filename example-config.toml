@@ -27,9 +27,9 @@ rescan_every_secs = 3600
 enabled = false
 rescan_every_secs = 600
 limit = 10_000
-[rescan2.filter]
-'minecraft.players.online' = { '$gte' = 1 }
-'minecraft.players.sample' = { '$exists' = true, '$ne' = [] }
+# Raw SQL condition (matches the Postgres `servers` table); the config is trusted.
+# Example: only rescan servers that reported players online on the last ping.
+filter_sql = "online_players >= 1"
 
 # Built-in web interface for browsing results.
 # Can be enabled during scanning, or run separately:
