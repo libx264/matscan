@@ -146,7 +146,11 @@ impl RawSocket {
             match self.send(buffer) {
                 Ok(_) => break,
                 Err(err) => match err.kind() {
-                    std::io::ErrorKind::WouldBlock => {}
+                    std::io::ErrorKind::WouldBlock => {
+                        // Don't spin at 100% CPU when the kernel/NIC queue is
+                        // full; give other programs (e.g. sing-box) CPU time.
+                        std::thread::sleep(std::time::Duration::from_micros(50));
+                    }
                     e => panic!("error sending packet: {:?}", e),
                 },
             }

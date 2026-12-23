@@ -218,6 +218,7 @@ impl Default for Fingerprint {
 }
 
 pub struct StatelessTcp {
+    pub interface_name: String,
     pub read: StatelessTcpReadHalf,
     pub write: StatelessTcpWriteHalf,
 }
@@ -258,6 +259,7 @@ impl StatelessTcp {
     /// The source port range is firewalled by `firewall::IptablesGuard`.
     pub fn new(config: &Config) -> Self {
         let interface = get_interface();
+        let interface_name = interface.name.clone();
         println!("interface: {:?}", interface);
 
         println!("{:?}", default_net::get_default_interface());
@@ -341,6 +343,7 @@ impl StatelessTcp {
         };
 
         StatelessTcp {
+            interface_name,
             read: StatelessTcpReadHalf {
                 source_port: config.source_port,
                 interface_mac,

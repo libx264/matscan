@@ -4,6 +4,10 @@ postgres_uri = 'postgres://postgres@localhost/matscan'
 
 # packets per second
 rate = 100_000
+# Server bandwidth limit in Mbps. matscan monitors the default interface and
+# reduces the scan rate linearly above 75% load, pausing (0 pps) at 95% load so
+# other services such as sing-box are not affected. Set to 0 to disable.
+network_limit_mbps = 1000
 # sleeps after each scan so slow responses don't get attributed to the wrong strategy
 sleep_secs = 10
 

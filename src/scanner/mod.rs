@@ -1,3 +1,4 @@
+pub mod bandwidth;
 pub mod protocols;
 pub mod targets;
 pub mod throttle;
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use tracing::{trace, warn};
 
 use self::{
+    bandwidth::NetworkMonitor,
     protocols::Protocol,
     targets::{ScanRanges, StaticScanRanges},
     throttle::Throttler,
@@ -37,6 +39,7 @@ pub struct Scanner {
     pub seed: u64,
     pub client: StatelessTcp,
     pub conns: HashMap<SocketAddrV4, ConnState>,
+    pub interface_name: String,
 }
 
 pub struct ActiveFingerprintingData {
@@ -48,11 +51,13 @@ impl Scanner {
         let seed = rand::random::<u64>();
 
         let client = StatelessTcp::new(config);
+        let interface_name = client.interface_name.clone();
 
         Scanner {
             seed,
             client,
             conns: HashMap::<SocketAddrV4, ConnState>::new(),
+            interface_name,
         }
     }
 
@@ -526,8 +531,18 @@ impl ScanSession {
         scanner_writer: &mut StatelessTcpWriteHalf,
         seed: u64,
         scan_duration_secs: u64,
+        network_monitor: NetworkMonitor,
     ) -> u64 {
-        let mut throttler = Throttler::new(max_packets_per_second);
+        // Linux nice values are per-thread: let other services win CPU
+        // contention while still using all idle CPU.
+        #[cfg(unix)]
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        }
+
+        let base_rate = max_packets_per_second;
+        let mut throttler = Throttler::new(base_rate);
+        let mut scan_paused = false;
 
         let mut packets_sent: u64 = 0;
 
@@ -542,6 +557,27 @@ impl ScanSession {
         let mut last_print_time = Instant::now();
 
         loop {
+            let effective_rate = network_monitor.effective_rate(base_rate);
+            if network_monitor.is_enabled() {
+                let paused = effective_rate == 0;
+                if paused != scan_paused {
+                    if paused {
+                        println!(
+                            "network load {:.0}/{:.0} Mbps, pausing scan (rate 0 pps)",
+                            network_monitor.current_load_mbps(),
+                            network_monitor.limit_mbps()
+                        );
+                    } else {
+                        println!(
+                            "network load {:.0}/{:.0} Mbps, resuming scan (rate limit {effective_rate} pps)",
+                            network_monitor.current_load_mbps(),
+                            network_monitor.limit_mbps()
+                        );
+                    }
+                    scan_paused = paused;
+                }
+            }
+            throttler.set_max_rate(effective_rate);
             // print info about packets per second every 5 seconds
             let time_since_last_print = Instant::now() - last_print_time;
             if packets_sent != 0 && time_since_last_print > Duration::from_secs(5) {
@@ -567,6 +603,14 @@ impl ScanSession {
                 println!(
                     "packets_sent = {packets_sent} ({packets_per_info}, throttler estimate: {throttler_packets_per_info})"
                 );
+                if network_monitor.is_enabled() {
+                    println!(
+                        "network load: {:.0}/{:.0} Mbps, scan rate limit: {} pps",
+                        network_monitor.current_load_mbps(),
+                        network_monitor.limit_mbps(),
+                        throttler.max_rate()
+                    );
+                }
 
                 packets_sent_last_print = packets_sent;
                 last_print_time = Instant::now();

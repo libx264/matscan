@@ -4,11 +4,26 @@ use serde::Deserialize;
 
 use crate::scanner::SourcePort;
 
+fn default_network_limit_mbps() -> u64 {
+    1000
+}
+
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub postgres_uri: String,
     pub rate: u64,
+
+    /// Maximum network bandwidth of the server in megabits per second.
+    ///
+    /// matscan monitors the default interface and scales `rate` down as
+    /// interface utilization (the higher of RX/TX) approaches this limit.
+    /// Scanning is reduced linearly above 75% utilization and paused at 0 pps
+    /// at 95%, so other services such as sing-box can use the connection
+    /// without interference. Defaults to 1000 (1 Gbps). Set to 0 to disable
+    /// automatic bandwidth throttling.
+    #[serde(default = "default_network_limit_mbps")]
+    pub network_limit_mbps: u64,
 
     /// The number of seconds to sleep after each scan. You can set this to 0
     /// if you want, but it mostly helps avoid pings being associated to the

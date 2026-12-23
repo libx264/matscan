@@ -60,6 +60,16 @@ source_port = { min = 49152, max = 65535 }
 
 The matching iptables `DROP` rule for the source port range is installed automatically on startup and removed when matscan stops (including Ctrl+C/SIGTERM). This prevents the kernel from replying with RST to incoming SYN-ACK packets.
 
+### Network bandwidth auto-throttling
+
+matscan shares the network with other services, so it monitors the default interface throughput and adapts the scan rate to the server's bandwidth limit (`network_limit_mbps`, default `1000` = 1 Gbps):
+
+- below 75% interface utilization (max of RX/TX): full configured `rate`
+- 75%–95%: scan rate is reduced linearly
+- at 95% and above: 0 pps (scanning is paused until traffic drops)
+
+For example, when sing-box is using the full 1 Gbps link, matscan pauses completely instead of competing for bandwidth and causing packet loss. Set `network_limit_mbps = 0` to disable automatic throttling. The scanner send thread also runs with lower CPU priority (`nice 10`) and backs off instead of busy-spinning when the kernel send queue is full.
+
 You can also use the binary without the rest of the code as long as you put the `config.toml` and `exclude.conf` in the same directory as it.
 
 ## Web interface

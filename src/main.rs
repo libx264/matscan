@@ -16,6 +16,7 @@ use matscan::{
     processing::{SharedData, process_pings},
     scanner::{
         ScanSession, Scanner, ScannerReceiver,
+        bandwidth::NetworkMonitor,
         protocols::{self},
         targets::{Ipv4Range, Ipv4Ranges, ScanRange, ScanRanges},
     },
@@ -118,6 +119,15 @@ async fn main() -> eyre::Result<()> {
     eprintln!("p0f spoofing profile: {:?}", config.p0f);
 
     let scanner = Scanner::new(&config);
+    let network_monitor =
+        NetworkMonitor::start(scanner.interface_name.clone(), config.network_limit_mbps);
+    if network_monitor.is_enabled() {
+        eprintln!(
+            "network auto-throttle: interface {} limit {} Mbps (paused at >=95% load)",
+            scanner.interface_name,
+            network_monitor.limit_mbps()
+        );
+    }
     let mut strategy_picker = StrategyPicker::default();
 
     // the number of times we've done a scan, used for switching between different
@@ -215,6 +225,7 @@ async fn main() -> eyre::Result<()> {
         config,
         scanner_seed,
         shared_process_data,
+        network_monitor,
     };
 
     loop {
@@ -331,6 +342,7 @@ struct ScanContext {
     config: Config,
     scanner_seed: u64,
     shared_process_data: Arc<Mutex<SharedData>>,
+    network_monitor: NetworkMonitor,
 }
 
 async fn perform_scan(
@@ -409,12 +421,14 @@ async fn perform_scan(
     let max_packets_per_second = ctx.config.rate;
     let scanner_seed = ctx.scanner_seed;
     let scan_duration_secs = ctx.config.scan_duration_secs.unwrap_or(60 * 5);
+    let network_monitor = ctx.network_monitor.clone();
     let scanner_thread = thread::spawn(move || {
         session.run(
             max_packets_per_second,
             &mut scanner_writer,
             scanner_seed,
             scan_duration_secs,
+            network_monitor,
         )
     });
 
