@@ -56,8 +56,15 @@ async fn main() -> eyre::Result<()> {
         return Ok(());
     }
 
+    // `matscan web [config.toml] [bind_addr]` runs only the result browser.
+    let web_only = args.get(1).map(String::as_str) == Some("web");
+
     // first command line argument is the location of the config file
-    let config_file = args.get(1).cloned().unwrap_or("config.toml".to_string());
+    let config_file = if web_only {
+        args.get(2).cloned().unwrap_or("config.toml".to_string())
+    } else {
+        args.get(1).cloned().unwrap_or("config.toml".to_string())
+    };
 
     let config_file_path = path::Path::new(&config_file).canonicalize()?;
     println!(
@@ -68,6 +75,16 @@ async fn main() -> eyre::Result<()> {
 
     init_tracing(&config);
     info!("Logging initialized");
+
+    if web_only {
+        let database = Database::connect(&config.postgres_uri).await?;
+        let bind_addr = args
+            .get(3)
+            .cloned()
+            .unwrap_or_else(|| config.web.bind_addr.clone());
+        matscan::web::serve(database, &bind_addr).await?;
+        return Ok(());
+    }
 
     println!("parsing exclude file");
     let mut exclude_ranges = exclude::parse_file("exclude.conf")?;
@@ -84,6 +101,9 @@ async fn main() -> eyre::Result<()> {
     );
 
     let database = Database::connect(&config.postgres_uri).await?;
+    if config.web.enabled {
+        matscan::web::spawn_server(database.clone(), config.web.bind_addr.clone());
+    }
     let scanner = Scanner::new(&config);
     let mut strategy_picker = StrategyPicker::default();
 

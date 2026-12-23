@@ -30,3 +30,10 @@ limit = 10_000
 [rescan2.filter]
 'minecraft.players.online' = { '$gte' = 1 }
 'minecraft.players.sample' = { '$exists' = true, '$ne' = [] }
+
+# Built-in web interface for browsing results.
+# Can be enabled during scanning, or run separately:
+#   matscan web [config.toml] [bind_addr]
+[web]
+enabled = false
+bind_addr = "127.0.0.1:8080"

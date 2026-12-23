@@ -69,6 +69,34 @@ pub struct Config {
 
     #[serde(default)]
     pub debug: DebugConfig,
+
+    /// Built-in web interface for browsing scan results.
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+fn default_web_bind_addr() -> String {
+    "127.0.0.1:8080".to_string()
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WebConfig {
+    /// Start the web interface together with the scanner. It can also be run
+    /// on its own with `matscan web [config.toml] [bind_addr]`.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_web_bind_addr")]
+    pub bind_addr: String,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_addr: default_web_bind_addr(),
+        }
+    }
 }
 
 #[derive(Deserialize, Clone)]

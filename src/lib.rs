@@ -8,3 +8,4 @@ pub mod scanner;
 pub mod strategies;
 pub mod terminal_colors;
 pub mod tracing;
+pub mod web;
