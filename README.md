@@ -57,3 +57,35 @@ cargo b -r && sudo target/release/matscan
 ```
 
 You can also use the binary without the rest of the code as long as you put the `config.toml` and `exclude.conf` in the same directory as it.
+
+## Web interface
+
+matscan has a built-in read-only web interface for browsing scan results:
+
+```sh
+target/release/matscan web config.toml 127.0.0.1:8080
+```
+
+It can also be started together with the scanner by enabling it in `config.toml`:
+
+```toml
+[web]
+enabled = true
+bind_addr = "127.0.0.1:8080"
+```
+
+Features:
+
+- Server list with pagination and filters by online player count (min/max and quick presets `1+`, `5+`, `20+`, `100+`, …)
+- Text search by description or version
+- Player search: find servers where a player has been seen, and filter servers by player name
+- Server details with favicon, protocol/version info, metadata and a searchable player list
+- Dedicated players tab: search a username and see every server it was seen on
+
+The interface binds to `127.0.0.1` by default and has no authentication, so don't expose it to the internet without a reverse proxy.
+
+## Forks / fixes
+
+This fork includes zero-target scan fixes from [Un1q32/matscan](https://github.com/Un1q32/matscan) (fixes the `perfect_rand` panic when a strategy returns no targets) and the built-in web interface.
+
+Other forks (`ServerOverflow/matscan`, `colorcard/matscan`, etc.) were inspected. Most of ServerOverflow's changes target the old MongoDB-based code and are already implemented or obsolete in the current Postgres rewrite; colorcard only changes CI runners/exclude lists.
