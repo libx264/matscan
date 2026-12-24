@@ -478,7 +478,7 @@ struct ServerRow {
     last_time_player_online: Option<String>,
     is_online_mode: Option<bool>,
     is_modded: Option<bool>,
-    has_favicon: bool,
+    favicon: Option<String>,
     known_players: i64,
     avg_online: Option<f64>,
     max_online: Option<i32>,
@@ -524,7 +524,7 @@ async fn list_servers(
         "SELECT s.ip, s.port, s.online_players, s.max_players, s.version_name, \
          s.version_protocol, s.description_plaintext, s.last_pinged, \
          s.last_time_player_online, s.is_online_mode, s.is_modded, \
-         (s.favicon_hash IS NOT NULL) AS has_favicon, \
+         f.data, \
          (SELECT COUNT(*) FROM server_players p \
           WHERE p.server_ip = s.ip AND p.server_port = s.port) AS known_players, \
          s.online_players_avg, s.online_players_max, s.online_samples",
@@ -540,7 +540,7 @@ async fn list_servers(
         .push(" ESCAPE '\\' ORDER BY p.last_seen DESC LIMIT 8) AS matching_players");
     }
 
-    qb.push(" FROM servers s");
+    qb.push(" FROM servers s LEFT JOIN favicons f ON f.hash = s.favicon_hash");
     push_server_filters(&mut qb, &filters);
 
     if query.sort.as_deref() == Some("players") {
@@ -573,7 +573,9 @@ async fn list_servers(
                 last_time_player_online: fmt_opt_ts(row.get(8)),
                 is_online_mode: row.get(9),
                 is_modded: row.get(10),
-                has_favicon: row.get(11),
+                favicon: row
+                    .get::<Option<String>, _>(11)
+                    .filter(|data| data.starts_with("data:image/png;base64,")),
                 known_players: row.get(12),
                 avg_online: row.get(13),
                 max_online: row.get(14),
