@@ -519,7 +519,14 @@ async fn run_scanner_loop(
     while !stop.load(Ordering::Relaxed) && !has_ended.load(Ordering::Relaxed) {
         let start_time = Instant::now();
         let pass = pass_state.pass;
+        let pass_total_addresses = if only_scan_addr.is_some() {
+            1
+        } else {
+            (1u64 << 32) - ctx.exclude_ranges.count() as u64
+        };
         ctx.scanner_status.reset_scanned_addresses();
+        ctx.scanner_status
+            .set_pass_total_addresses(pass_total_addresses);
         ctx.shared_process_data.lock().scan_pass = pass;
 
         println!("chosen strategy: {:?}", ScanStrategy::AllIpv4);

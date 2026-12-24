@@ -439,7 +439,7 @@
   .chart-dot-last { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
   .chart-empty { color: var(--muted); font-size: 12.5px; padding: 22px 4px; text-align: center; }
 
-  @media (max-width: 1200px) {
+  @media (max-width: 1700px) {
     .topbar { flex-wrap: wrap; gap: 10px 16px; }
     .topbar-spacer { display: none; }
     .top-actions { margin-left: auto; flex-wrap: wrap; }
@@ -614,9 +614,16 @@
       'scanner.unavailable': 'Scanner status unavailable',
       'scanner.disabled': 'Scanner disabled',
       'scanner.enabled': 'Scanner',
-      'scanner.ratesTitle': 'Scanner send rate in kpps, scanned IP addresses per second, and share of scanned IPs that are Minecraft servers',
+      'scanner.ratesTitle': 'Scanner send rate in kpps, scanned IP addresses per second, pass progress, ETA and estimated total pass time, plus share of scanned IPs that are Minecraft servers',
       'scanner.addrPerSec': 'addr/s',
       'scanner.density': 'density {value}',
+      'scanner.pass': 'pass {value}',
+      'scanner.eta': 'ETA {value}',
+      'scanner.total': 'total {value}',
+      'time.secShort': 's',
+      'time.minShort': 'm',
+      'time.hourShort': 'h',
+      'time.dayShort': 'd',
       'lang.switchToRussian': 'Switch to Russian',
       'lang.switchToEnglish': 'Switch to English',
       'stats.totalServers': 'Servers in database',
@@ -768,9 +775,16 @@
       'scanner.unavailable': 'Статус сканера недоступен',
       'scanner.disabled': 'Сканер отключён',
       'scanner.enabled': 'Сканер',
-      'scanner.ratesTitle': 'Скорость отправки пакетов сканером в kpps, число просканированных IP-адресов в секунду и доля просканированных IP с Minecraft-серверами',
+      'scanner.ratesTitle': 'Скорость отправки пакетов сканером в kpps, число просканированных IP-адресов в секунду, прогресс прохода, ETA и расчётное время всего прохода, а также доля просканированных IP с Minecraft-серверами',
       'scanner.addrPerSec': 'адр/с',
       'scanner.density': 'плотность {value}',
+      'scanner.pass': 'проход {value}',
+      'scanner.eta': 'ETA {value}',
+      'scanner.total': 'всего {value}',
+      'time.secShort': 'с',
+      'time.minShort': 'м',
+      'time.hourShort': 'ч',
+      'time.dayShort': 'д',
       'lang.switchToRussian': 'Переключить на русский',
       'lang.switchToEnglish': 'Переключить на английский',
       'stats.totalServers': 'Серверов в базе',
@@ -1012,6 +1026,22 @@
     return fmtDecimal(number, digits) + '%';
   }
 
+  function formatDuration(seconds) {
+    if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds)) || seconds < 0) {
+      return '—';
+    }
+    const total = Math.round(Number(seconds));
+    const days = Math.floor(total / 86_400);
+    const hours = Math.floor((total % 86_400) / 3_600);
+    const minutes = Math.floor((total % 3_600) / 60);
+    const secs = total % 60;
+    const unit = (key) => t(key);
+    if (days > 0) return `${days}${unit('time.dayShort')} ${hours}${unit('time.hourShort')}`;
+    if (hours > 0) return `${hours}${unit('time.hourShort')} ${minutes}${unit('time.minShort')}`;
+    if (minutes > 0) return `${minutes}${unit('time.minShort')} ${secs}${unit('time.secShort')}`;
+    return `${secs}${unit('time.secShort')}`;
+  }
+
   function esc(value) {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -1181,8 +1211,22 @@
     if (status.enabled) {
       const kpps = Number(status.kpps) || 0;
       const aps = Number(status.aps) || 0;
+      const scanned = Math.max(0, Number(status.scanned_addresses) || 0);
+      const passTotal = Math.max(0, Number(status.pass_total_addresses) || 0);
+      const progress = passTotal > 0 ? Math.min(100, (scanned / passTotal) * 100) : 0;
+      const remaining = Math.max(0, passTotal - scanned);
+      const eta = aps > 0 ? remaining / aps : null;
+      const totalTime = aps > 0 && passTotal > 0 ? passTotal / aps : null;
       pill.className = 'scanner-pill enabled' + (kpps > 0.005 ? ' sending' : '');
-      label.textContent = `${t('scanner.enabled')} · ${formatKpps(kpps)} kpps · ${formatRate(aps)} ${t('scanner.addrPerSec')} · ${t('scanner.density', { value: formatPercent(status.density_percent) })}`;
+      label.textContent = [
+        t('scanner.enabled'),
+        `${formatKpps(kpps)} kpps`,
+        `${formatRate(aps)} ${t('scanner.addrPerSec')}`,
+        t('scanner.density', { value: formatPercent(status.density_percent) }),
+        t('scanner.pass', { value: formatPercent(progress) }),
+        t('scanner.eta', { value: formatDuration(eta) }),
+        t('scanner.total', { value: formatDuration(totalTime) }),
+      ].join(' · ');
       pill.title = t('scanner.ratesTitle');
     } else {
       pill.className = 'scanner-pill disabled';

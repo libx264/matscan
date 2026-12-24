@@ -264,6 +264,7 @@ struct ScannerStatusResponse {
     kpps: f64,
     aps: f64,
     scanned_addresses: u64,
+    pass_total_addresses: u64,
     server_ips: i64,
     density_percent: f64,
 }
@@ -281,6 +282,7 @@ async fn get_scanner_status(
         kpps: state.scanner_status.kpps(),
         aps: state.scanner_status.aps(),
         scanned_addresses,
+        pass_total_addresses: state.scanner_status.pass_total_addresses(),
         server_ips,
         density_percent: density_percent(server_ips, scanned_addresses),
     }))
