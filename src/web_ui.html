@@ -439,9 +439,15 @@
   .chart-dot-last { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
   .chart-empty { color: var(--muted); font-size: 12.5px; padding: 22px 4px; text-align: center; }
 
+  @media (max-width: 1200px) {
+    .topbar { flex-wrap: wrap; gap: 10px 16px; }
+    .topbar-spacer { display: none; }
+    .top-actions { margin-left: auto; flex-wrap: wrap; }
+  }
+
   @media (max-width: 720px) {
-    .top-actions { flex-wrap: wrap; justify-content: flex-end; }
-    .scanner-pill { order: 5; width: 100%; justify-content: center; }
+    .top-actions { width: 100%; margin-left: 0; flex-wrap: wrap; justify-content: flex-end; }
+    .scanner-pill { order: 5; width: 100%; justify-content: center; white-space: normal; }
     .field.stat-field { width: calc(50% - 6px); }
     .field.port-field { width: 100%; }
   }
@@ -608,7 +614,9 @@
       'scanner.unavailable': 'Scanner status unavailable',
       'scanner.disabled': 'Scanner disabled',
       'scanner.enabled': 'Scanner',
-      'scanner.kppsTitle': 'Current scanner send rate in kpps',
+      'scanner.ratesTitle': 'Scanner send rate in kpps, scanned IP addresses per second, and share of scanned IPs that are Minecraft servers',
+      'scanner.addrPerSec': 'addr/s',
+      'scanner.density': 'density {value}',
       'lang.switchToRussian': 'Switch to Russian',
       'lang.switchToEnglish': 'Switch to English',
       'stats.totalServers': 'Servers in database',
@@ -760,7 +768,9 @@
       'scanner.unavailable': 'Статус сканера недоступен',
       'scanner.disabled': 'Сканер отключён',
       'scanner.enabled': 'Сканер',
-      'scanner.kppsTitle': 'Текущая скорость отправки пакетов сканером в kpps',
+      'scanner.ratesTitle': 'Скорость отправки пакетов сканером в kpps, число просканированных IP-адресов в секунду и доля просканированных IP с Minecraft-серверами',
+      'scanner.addrPerSec': 'адр/с',
+      'scanner.density': 'плотность {value}',
       'lang.switchToRussian': 'Переключить на русский',
       'lang.switchToEnglish': 'Переключить на английский',
       'stats.totalServers': 'Серверов в базе',
@@ -971,16 +981,35 @@
     return decimalFormatterCache[key].format(number);
   }
 
-  function formatKpps(value) {
+  function formatFixed(value, digits) {
     const number = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
-    const key = currentLang + ':kpps';
+    const key = currentLang + ':fixed:' + digits;
     if (!decimalFormatterCache[key]) {
       decimalFormatterCache[key] = new Intl.NumberFormat(localeTag(), {
-        minimumFractionDigits: 1,
-        maximumFractionDigits: 1,
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
       });
     }
     return decimalFormatterCache[key].format(number);
+  }
+
+  function formatKpps(value) {
+    return formatFixed(value, 1);
+  }
+
+  function formatRate(value) {
+    const number = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
+    if (number >= 1_000_000) return formatFixed(number / 1_000_000, 2) + 'M';
+    if (number >= 1_000) return formatFixed(number / 1_000, 1) + 'k';
+    return fmt(Math.round(number));
+  }
+
+  function formatPercent(value) {
+    const number = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
+    if (number === 0) return '0%';
+    if (number >= 1) return fmtDecimal(number, 2) + '%';
+    const digits = Math.min(8, Math.max(2, Math.ceil(-Math.log10(number)) + 2));
+    return fmtDecimal(number, digits) + '%';
   }
 
   function esc(value) {
@@ -1151,9 +1180,10 @@
     }
     if (status.enabled) {
       const kpps = Number(status.kpps) || 0;
+      const aps = Number(status.aps) || 0;
       pill.className = 'scanner-pill enabled' + (kpps > 0.005 ? ' sending' : '');
-      label.textContent = `${t('scanner.enabled')} · ${formatKpps(kpps)} kpps`;
-      pill.title = t('scanner.kppsTitle');
+      label.textContent = `${t('scanner.enabled')} · ${formatKpps(kpps)} kpps · ${formatRate(aps)} ${t('scanner.addrPerSec')} · ${t('scanner.density', { value: formatPercent(status.density_percent) })}`;
+      pill.title = t('scanner.ratesTitle');
     } else {
       pill.className = 'scanner-pill disabled';
       label.textContent = t('scanner.disabled');

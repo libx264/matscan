@@ -519,6 +519,7 @@ async fn run_scanner_loop(
     while !stop.load(Ordering::Relaxed) && !has_ended.load(Ordering::Relaxed) {
         let start_time = Instant::now();
         let pass = pass_state.pass;
+        ctx.scanner_status.reset_scanned_addresses();
         ctx.shared_process_data.lock().scan_pass = pass;
 
         println!("chosen strategy: {:?}", ScanStrategy::AllIpv4);
@@ -813,6 +814,7 @@ async fn send_phases(
     let scanner_seed = ctx.scanner_seed;
     let scanner_stop = stop.clone();
     let scanner_status = ctx.scanner_status.clone();
+    let first_port = ctx.config.scanner.first_port;
     let scanner_thread = thread::spawn(move || {
         session.run(
             max_packets_per_second,
@@ -820,6 +822,7 @@ async fn send_phases(
             scanner_seed,
             scanner_stop,
             scanner_status,
+            first_port,
         )
     });
 

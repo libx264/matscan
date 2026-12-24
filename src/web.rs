@@ -250,17 +250,40 @@ async fn get_stats(State(state): State<AppState>) -> Result<Json<StatsResponse>,
     }))
 }
 
+fn density_percent(server_ips: i64, scanned_addresses: u64) -> f64 {
+    if scanned_addresses == 0 {
+        return 0.0;
+    }
+    let fraction = server_ips.max(0) as f64 / scanned_addresses as f64;
+    (fraction * 100.0).min(100.0)
+}
+
 #[derive(Serialize)]
 struct ScannerStatusResponse {
     enabled: bool,
     kpps: f64,
+    aps: f64,
+    scanned_addresses: u64,
+    server_ips: i64,
+    density_percent: f64,
 }
 
-async fn get_scanner_status(State(state): State<AppState>) -> Json<ScannerStatusResponse> {
-    Json(ScannerStatusResponse {
+async fn get_scanner_status(
+    State(state): State<AppState>,
+) -> Result<Json<ScannerStatusResponse>, ApiError> {
+    let server_ips: i64 =
+        sqlx::query_scalar("SELECT COUNT(DISTINCT ip)::bigint FROM servers")
+            .fetch_one(&state.db.pool)
+            .await?;
+    let scanned_addresses = state.scanner_status.scanned_addresses();
+    Ok(Json(ScannerStatusResponse {
         enabled: state.scanner_status.is_active(),
         kpps: state.scanner_status.kpps(),
-    })
+        aps: state.scanner_status.aps(),
+        scanned_addresses,
+        server_ips,
+        density_percent: density_percent(server_ips, scanned_addresses),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1050,5 +1073,14 @@ mod tests {
             .and_hms_opt(9, 15, 30)
             .unwrap();
         assert_eq!(fmt_ts(ts), "2026-12-24T09:15:30Z");
+    }
+
+    #[test]
+    fn computes_server_density_percent() {
+        assert_eq!(density_percent(0, 0), 0.0);
+        assert_eq!(density_percent(5, 0), 0.0);
+        assert!((density_percent(1, 1_000) - 0.1).abs() < 1e-12);
+        assert_eq!(density_percent(200, 100), 100.0);
+        assert_eq!(density_percent(-1, 100), 0.0);
     }
 }

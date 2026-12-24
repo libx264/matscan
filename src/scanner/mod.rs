@@ -552,6 +552,9 @@ impl ScanSession {
     ///
     /// Stops promptly when `stop` is set. Returns the number of packets sent.
     /// `max_packets_per_second == 0` disables rate limiting.
+    ///
+    /// Packets to `first_port` count as newly covered addresses: in both port
+    /// gating modes every IP in the IPv4 sweep receives exactly one such packet.
     pub fn run(
         self,
         max_packets_per_second: u64,
@@ -559,6 +562,7 @@ impl ScanSession {
         seed: u64,
         stop: Arc<AtomicBool>,
         scanner_status: Arc<ScannerStatus>,
+        first_port: u16,
     ) -> u64 {
         // Linux nice values are per-thread: let other services win CPU
         // contention while still using all idle CPU.
@@ -570,6 +574,7 @@ impl ScanSession {
         let target_count = self.count() as u64;
         if target_count == 0 {
             scanner_status.set_kpps(0.0);
+            scanner_status.set_aps(0.0);
             println!("Finished sending 0 packets.");
             return 0;
         }
@@ -577,14 +582,17 @@ impl ScanSession {
         let mut throttler = Throttler::new(max_packets_per_second);
 
         let mut packets_sent: u64 = 0;
+        let mut addresses_sent: u64 = 0;
         let mut phase_index = 0usize;
         let mut phase_sent: u64 = 0;
 
         let mut packets_sent_last_print = 0;
         let mut last_print_time = Instant::now();
         let mut status_packets_sent = 0;
+        let mut status_addresses_sent = 0;
         let mut last_status_time = Instant::now();
         scanner_status.set_kpps(0.0);
+        scanner_status.set_aps(0.0);
 
         loop {
             if stop.load(Ordering::Relaxed) {
@@ -592,13 +600,17 @@ impl ScanSession {
                 break;
             }
 
-            // Update the live packet rate shown by the web interface.
-            if last_status_time.elapsed() >= Duration::from_millis(500) {
-                let elapsed = last_status_time.elapsed().as_secs_f64();
-                let packets_per_second =
-                    (packets_sent - status_packets_sent) as f64 / elapsed.max(f64::MIN_POSITIVE);
+            // Update the live packet and address rates shown by the web interface.
+            let status_elapsed = last_status_time.elapsed();
+            if status_elapsed >= Duration::from_millis(500) {
+                let elapsed = status_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+                let packets_per_second = (packets_sent - status_packets_sent) as f64 / elapsed;
+                let addresses_per_second = (addresses_sent - status_addresses_sent) as f64 / elapsed;
                 scanner_status.set_kpps(packets_per_second / 1_000.0);
+                scanner_status.set_aps(addresses_per_second);
+                scanner_status.add_scanned_addresses(addresses_sent - status_addresses_sent);
                 status_packets_sent = packets_sent;
+                status_addresses_sent = addresses_sent;
                 last_status_time = Instant::now();
             }
 
@@ -664,6 +676,9 @@ impl ScanSession {
                 trace!("sending syn to {destination_addr}");
                 scanner_writer.send_syn(destination_addr, cookie(&destination_addr, seed));
                 packets_sent += 1;
+                if destination_addr.port() == first_port {
+                    addresses_sent += 1;
+                }
                 phase_sent += 1;
             }
 
@@ -676,7 +691,9 @@ impl ScanSession {
             }
         }
 
+        scanner_status.add_scanned_addresses(addresses_sent - status_addresses_sent);
         scanner_status.set_kpps(0.0);
+        scanner_status.set_aps(0.0);
         packets_sent
     }
 }
