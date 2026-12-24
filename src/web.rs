@@ -335,6 +335,66 @@ fn parse_ports_filter(input: Option<&str>) -> Result<Option<Vec<u16>>, ApiError>
     Ok(Some(ports.into_iter().collect()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IpFilter {
+    start: u32,
+    end: u32,
+    port: Option<u16>,
+}
+
+/// Parse a full IPv4 address, an IPv4 CIDR range, or `IPv4:port`.
+///
+/// Partial values such as `1.20` are deliberately left to the normal
+/// description/version text search so version searches keep working.
+fn parse_ip_filter(input: &str) -> Option<IpFilter> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+
+    if let Some((addr, prefix)) = input.split_once('/') {
+        let ip = addr.parse::<Ipv4Addr>().ok()?;
+        let prefix = prefix.parse::<u8>().ok()?;
+        if prefix > 32 {
+            return None;
+        }
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        let start = ip.to_bits() & mask;
+        let end = start | !mask;
+        return Some(IpFilter {
+            start,
+            end,
+            port: None,
+        });
+    }
+
+    if let Ok(ip) = input.parse::<Ipv4Addr>() {
+        let bits = ip.to_bits();
+        return Some(IpFilter {
+            start: bits,
+            end: bits,
+            port: None,
+        });
+    }
+
+    if let Some((addr, port)) = input.rsplit_once(':') {
+        let ip = addr.parse::<Ipv4Addr>().ok()?;
+        let port = port.parse::<u16>().ok()?;
+        let bits = ip.to_bits();
+        return Some(IpFilter {
+            start: bits,
+            end: bits,
+            port: Some(port),
+        });
+    }
+
+    None
+}
+
 fn validate_avg_bound(value: Option<f64>, name: &str) -> Result<Option<f64>, ApiError> {
     match value {
         Some(value) if !value.is_finite() || value < 0.0 => {
@@ -386,12 +446,22 @@ fn push_server_filters<'a>(qb: &mut QueryBuilder<'a, Postgres>, filters: &Server
         .push(" ESCAPE '\\')");
     }
     if let Some(q) = &filters.q {
-        let pattern = contains_pattern(q);
-        qb.push(" AND (s.description_plaintext ILIKE ")
-            .push_bind(pattern.clone())
-            .push(" ESCAPE '\\' OR COALESCE(s.version_name, '') ILIKE ")
-            .push_bind(pattern)
-            .push(" ESCAPE '\\')");
+        if let Some(ip_filter) = parse_ip_filter(q) {
+            qb.push(" AND s.ip >= ")
+                .push_bind(PgU32(ip_filter.start))
+                .push(" AND s.ip <= ")
+                .push_bind(PgU32(ip_filter.end));
+            if let Some(port) = ip_filter.port {
+                qb.push(" AND s.port = ").push_bind(PgU16(port));
+            }
+        } else {
+            let pattern = contains_pattern(q);
+            qb.push(" AND (s.description_plaintext ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '\\' OR COALESCE(s.version_name, '') ILIKE ")
+                .push_bind(pattern)
+                .push(" ESCAPE '\\')");
+        }
     }
 }
 
@@ -938,6 +1008,37 @@ mod tests {
         assert!(parse_ports_filter(Some("abc")).is_err());
         assert!(parse_ports_filter(Some("25566-25565")).is_err());
         assert!(parse_ports_filter(Some("0-65535")).is_err());
+    }
+
+    #[test]
+    fn parses_ip_filters() {
+        assert_eq!(
+            parse_ip_filter("255.254.253.252"),
+            Some(IpFilter {
+                start: 0xfffe_fdfc,
+                end: 0xfffe_fdfc,
+                port: None,
+            })
+        );
+        assert_eq!(
+            parse_ip_filter("192.168.1.10:25566"),
+            Some(IpFilter {
+                start: 0xc0a8_010a,
+                end: 0xc0a8_010a,
+                port: Some(25566),
+            })
+        );
+        assert_eq!(
+            parse_ip_filter("10.20.0.0/16"),
+            Some(IpFilter {
+                start: 0x0a14_0000,
+                end: 0x0a14_ffff,
+                port: None,
+            })
+        );
+        assert_eq!(parse_ip_filter("1.20"), None);
+        assert_eq!(parse_ip_filter("1.2.3.4/33"), None);
+        assert_eq!(parse_ip_filter("1.2.3.4:99999"), None);
     }
 
     #[test]

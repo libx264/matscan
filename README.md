@@ -6,7 +6,8 @@ matscan is heavily inspired by [masscan](https://github.com/robertdavidgraham/ma
 
 ## Features
 
-- Adaptive scanning (scans more than just the default port)
+- Guaranteed scanning of the entire IPv4 range (a persisted sweep cursor covers every address each cycle; targets are shuffled for every scan)
+- Random rescans of already discovered servers at the start of every scan cycle, before the next IPv4 sweep chunk (can be disabled with `[scanner].rescan_first = false`)
 - Works well even on relatively low scan rates and with lots of packet drops (running in production at ~50kpps)
 - Can be run in a distributed fashion
 - Customizable rescanning (rescan servers with players online more often, etc)
@@ -62,7 +63,7 @@ A systemd unit is installed as `/etc/systemd/system/matscan.service` (not enable
 ```
 
 - `/etc/matscan/config.toml` and `/etc/matscan/exclude.conf` are created automatically with default contents if either file is missing.
-- `/var/lib/matscan` is the service working directory (where `strategies.json` is stored).
+- `/var/lib/matscan` is the service working directory (where the IPv4 sweep cursor `ipv4_sweep.json` is stored).
 - `/usr/local/bin/matscanctl` (also available as `matscan ctl`) controls a running service and saves the change to the config file while the service stays up:
 
 ```sh
@@ -83,7 +84,23 @@ source_port = { min = 49152, max = 65535 }
 
 The matching iptables `DROP` rule for the source port range is installed automatically while the scanner is active and removed when the scanner stops (including Ctrl+C/SIGTERM or `matscanctl scanner off`). This prevents the kernel from replying with RST to incoming SYN-ACK packets. Replies for `ESTABLISHED`/`RELATED` connections and loopback traffic are explicitly accepted first, so existing outbound connections (e.g. sing-box) and local servers listening on a port inside this range (e.g. OpenCode) keep working.
 
-### Packet rate limit
+### Scanning strategy and rescans
+
+`matscan` has a single normal strategy, `AllIpv4` (legacy strategy names in `[scanner].strategies` are accepted as aliases). It guarantees complete IPv4 coverage:
+
+- The sweep cursor is persisted in `ipv4_sweep.json` in the working directory (`/var/lib/matscan` for the systemd service).
+- Each scan gets a budget of `rate * scan_duration_secs` targets. The rescan phase uses at most half of it (or fewer, if there are fewer saved servers); the remaining budget is used for the next contiguous IPv4 sweep chunk. The chunk is shuffled and sent completely before the cursor advances. After `255.255.255.255` the cursor wraps to `0.0.0.0` and starts the next cycle.
+- If the scanner is stopped mid-chunk, the cursor is not advanced, so the chunk is retried later instead of being skipped.
+
+By default every scan cycle starts with a random rescan phase for already discovered servers, then scans the next IPv4 chunk:
+
+- Enabled `[rescan]`, `[rescan2]`, ... configs select saved servers from PostgreSQL; `filter_sql`, `players_online_ago_max_secs`, `limit`, and `sort` are honored. The legacy `rescan_every_secs` minimum-age filter is not applied because rescans run at the start of every cycle.
+- The rescan phase is capped at half the cycle budget so full IPv4 coverage always keeps making progress; saved servers are shuffled before sending.
+- `[rescan*].padded` is retained for config compatibility, but the main sweep already covers the whole IPv4 range.
+
+Set `[scanner].rescan_first = false` to skip the rescan phase; the full cycle budget is then used for the shuffled IPv4 sweep chunk. `sleep_secs` controls an optional pause between cycles: it is disabled by default (`0`), and a positive value enables the delay.
+
+## Packet rate limit
 
 Scanning is paced with a token bucket at `rate` packets per second. No dynamic throttling (interface bandwidth or other-traffic priority) is performed.
 
@@ -115,7 +132,7 @@ Features:
 - Live scanner indicator: shows when scanning is disabled, or the current scanner send rate in `kpps` while enabled
 - Configurable auto-refresh interval (persisted in the browser), updating visible data and the scanner `kpps` indicator together
 - Server list with pagination, quick online-player presets, and filters by current, average, and peak online players plus server ports
-- Text search by description or version, and filtering servers by player name
+- Text search by IPv4 address, CIDR subnet, `IP:port`, description, or version, and filtering servers by player name
 - Per-server details with favicon, protocol/version info, metadata, average/peak online stats, and a per-server online-player history graph
 - Searchable player list in the server modal
 - Dedicated players tab: lists all known players by default, searches usernames, and shows every server a player was seen on

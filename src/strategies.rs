@@ -1,271 +1,231 @@
-use std::{collections::HashMap, fs, str::FromStr};
-
-use rand::prelude::*;
-
-use self::rescan::Sort;
-use crate::{
-    config::{Config, RescanConfig},
-    database::Database,
-    scanner::targets::ScanRange,
+use std::{
+    fs,
+    net::Ipv4Addr,
+    path::Path,
+    process,
+    str::FromStr,
 };
+
+use serde::{Deserialize, Serialize};
+
+use crate::{config::Config, scanner::targets::ScanRange};
 
 pub mod fingerprint;
 pub mod rescan;
-mod slash0;
-mod slash16_a;
-mod slash16_b;
-mod slash24_a;
-mod slash24_b;
-mod slash24_c;
-mod slash32_a;
-mod slash32_b;
-mod slash32_c;
 
-#[derive(
-    Clone, Copy, Debug, Eq, PartialEq, Hash, enum_utils::FromStr, enum_utils::IterVariants,
-)]
+/// The scan strategies that can be selected in `[scanner].strategies`.
+///
+/// The scanner now always performs a guaranteed sweep of the whole IPv4 space.
+/// Legacy strategy names from older configurations are accepted as aliases so
+/// existing configs keep working.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ScanStrategy {
-    Slash0,
-    Slash16a,
-    Slash16b,
-    Slash24a,
-    Slash24b,
-    Slash24c,
-    Slash32a,
-    Slash32b,
-    Slash32c,
-
-    Rescan1day,
-    Rescan7days,
-    Rescan30days,
-    Rescan365days,
-    RescanOlderThan365days,
+    AllIpv4,
 }
 
-pub struct StrategyPicker {
-    // the number of new servers last attempt
-    // defaults to a big number (so we try all of them first)
-    // (we can't do usize::MAX because WeightedIndex breaks)
-    strategies: HashMap<ScanStrategy, usize>,
-}
+impl FromStr for ScanStrategy {
+    type Err = String;
 
-const DEFAULT_FOUND: usize = 1_000_000;
-impl Default for StrategyPicker {
-    fn default() -> Self {
-        // make a hashmap of { mode: servers fount last scan } and default to 2^16
-
-        // backwards compat
-        if !fs::exists("strategies.json").unwrap() {
-            let _ = fs::rename("modes.json", "strategies.json");
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "allipv4" | "all" | "ipv4" | "slash0" | "slash16a" | "slash16b" | "slash24a"
+            | "slash24b" | "slash24c" | "slash32a" | "slash32b" | "slash32c" | "rescan1day"
+            | "rescan7days" | "rescan30days" | "rescan365days"
+            | "rescanolderthan365days" => Ok(Self::AllIpv4),
+            _ => Err(format!("unknown strategy {s:?}")),
         }
-
-        // read strategies.json
-        let mut strategies = fs::read_to_string("strategies.json")
-            .unwrap_or_default()
-            .parse::<serde_json::Value>()
-            .unwrap_or(serde_json::Value::Object(serde_json::Map::new()))
-            .as_object()
-            .expect("failed to parse strategies.json")
-            .iter()
-            .filter_map(|(mode, count)| {
-                if let Ok(mode) = ScanStrategy::from_str(mode) {
-                    Some((
-                        mode,
-                        count.as_u64().expect("couldn't parse count as number") as usize,
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect::<HashMap<_, _>>();
-
-        for mode in ScanStrategy::iter() {
-            strategies.entry(mode).or_insert(DEFAULT_FOUND);
-        }
-
-        Self { strategies }
     }
 }
 
-impl StrategyPicker {
-    /// Picks a mode to scan with. You can optionally pass a list of modes to
-    /// pick from, otherwise it'll use all of them.
-    pub fn pick_strategy(&self, modes: Option<Vec<ScanStrategy>>) -> ScanStrategy {
-        #[cfg(feature = "benchmark")]
-        return ScanStrategy::Slash0;
-        // return ScanMode::Slash32RangePorts;
+/// File in the service working directory that stores the IPv4 sweep cursor.
+pub const SWEEP_STATE_PATH: &str = "ipv4_sweep.json";
 
-        // if they're all 0, pick Slash0.
-        // this mostly fixes a bug where some modes panic when the database is empty.
-        if self
-            .strategies
-            .values()
-            .all(|&count| count == 0 || count == DEFAULT_FOUND)
-        {
-            return ScanStrategy::Slash0;
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepState {
+    /// Next IPv4 address (as a 32-bit integer) that has not been swept yet.
+    pub next_ip: u32,
+    /// Number of completed full IPv4 cycles.
+    pub cycle: u64,
+}
+
+impl Default for SweepState {
+    fn default() -> Self {
+        Self {
+            next_ip: 0,
+            cycle: 0,
         }
+    }
+}
 
-        let modes_vec = self
-            .strategies
-            .iter()
-            .map(|(m, i)| (*m, *i))
-            .collect::<Vec<_>>();
-        // filter by the modes argument
-        let modes_vec = if let Some(modes) = modes {
-            modes_vec
-                .into_iter()
-                .filter(|(mode, _)| modes.contains(mode))
-                .collect::<Vec<_>>()
-        } else {
-            modes_vec
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepChunk {
+    pub start: u32,
+    pub end: u32,
+    pub cycle: u64,
+}
+
+impl SweepChunk {
+    pub fn len(&self) -> u64 {
+        u64::from(self.end) - u64::from(self.start) + 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    pub fn to_scan_range(&self, port: u16) -> ScanRange {
+        ScanRange::single_port(
+            Ipv4Addr::from(self.start),
+            Ipv4Addr::from(self.end),
+            port,
+        )
+    }
+}
+
+impl SweepState {
+    /// Load the persisted sweep cursor. A missing or corrupt file restarts the
+    /// cursor at the beginning, which only means some addresses are scanned
+    /// again, never that any address is skipped.
+    pub fn load() -> Self {
+        Self::load_from(Path::new(SWEEP_STATE_PATH))
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(err) => {
+                eprintln!(
+                    "failed to read IPv4 sweep state {}: {err}; starting from 0.0.0.0",
+                    path.display()
+                );
+                return Self::default();
+            }
         };
 
-        // 10% chance to pick a random strategy
-        if rand::random::<f64>() < 0.10 {
-            return modes_vec
-                .iter()
-                .map(|(mode, _)| *mode)
-                .choose(&mut rand::rng())
-                .unwrap();
-        }
-
-        // otherwise, pick the best one
-        let mut best_mode = ScanStrategy::Slash0;
-        let mut best_score = 0;
-        for (mode, score) in modes_vec.iter() {
-            if *score > best_score {
-                best_score = *score;
-                best_mode = *mode;
+        match serde_json::from_str::<Self>(&contents) {
+            Ok(state) => state,
+            Err(err) => {
+                eprintln!(
+                    "failed to parse IPv4 sweep state {}: {err}; starting from 0.0.0.0",
+                    path.display()
+                );
+                Self::default()
             }
         }
-        best_mode
     }
 
-    pub fn update_strategy(&mut self, mode: ScanStrategy, score: usize) {
-        self.strategies.insert(mode, score);
+    pub fn save(&self) -> eyre::Result<()> {
+        self.save_to(Path::new(SWEEP_STATE_PATH))
+    }
 
-        // write strategies.json
-        let mut modes = serde_json::Map::new();
-
-        // sort by name so the json file looks nicer
-        let mut strategies_sorted = self.strategies.clone().into_iter().collect::<Vec<_>>();
-        strategies_sorted.sort_by_key(|(s, _)| format!("{s:?}"));
-
-        for (strategy, count) in strategies_sorted {
-            modes.insert(
-                format!("{strategy:?}"),
-                serde_json::Value::Number(count.into()),
-            );
+    pub fn save_to(&self, path: &Path) -> eyre::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
         }
 
-        if let Err(err) = fs::write(
-            "strategies.json",
-            // convert to btreemap to make it ordered
-            serde_json::to_string_pretty(&modes).unwrap(),
-        ) {
-            eprintln!("failed to write strategies.json: {err}");
+        let mut temp = path.as_os_str().to_os_string();
+        temp.push(format!(".tmp.{}", process::id()));
+        let temp_path = std::path::PathBuf::from(temp);
+
+        fs::write(&temp_path, serde_json::to_string_pretty(self)?)?;
+        fs::rename(&temp_path, path)?;
+        Ok(())
+    }
+
+    /// Return the next contiguous IPv4 chunk of at most `max_ips` addresses.
+    ///
+    /// Chunks never cross the end of a cycle; once `255.255.255.255` is swept,
+    /// the cursor wraps to `0.0.0.0` and the cycle counter is incremented.
+    pub fn next_chunk(&self, max_ips: u64) -> Option<SweepChunk> {
+        if max_ips == 0 {
+            return None;
+        }
+
+        let remaining = u64::from(u32::MAX) - u64::from(self.next_ip) + 1;
+        let len = max_ips.min(remaining);
+        if len == 0 {
+            return None;
+        }
+
+        let start = self.next_ip;
+        let end = (u64::from(start) + len - 1) as u32;
+        Some(SweepChunk {
+            start,
+            end,
+            cycle: self.cycle,
+        })
+    }
+
+    /// Mark a completed chunk as swept.
+    pub fn advance(&mut self, chunk: SweepChunk) {
+        if chunk.end == u32::MAX {
+            self.next_ip = 0;
+            self.cycle = self.cycle.saturating_add(1);
+        } else {
+            self.next_ip = chunk.end + 1;
         }
     }
 }
 
-impl ScanStrategy {
-    pub async fn get_ranges(
-        &self,
-        database: &mut Database,
-        config: &Config,
-    ) -> eyre::Result<Vec<ScanRange>> {
-        if let Some(only_scan_addr) = config.debug.only_scan_addr {
-            let ip = *only_scan_addr.ip();
-            let port = only_scan_addr.port();
-            return Ok(vec![ScanRange {
-                ip_start: ip,
-                ip_end: ip,
-                port_start: port,
-                port_end: port,
-            }]);
-        }
+/// Compute the per-cycle target budget from the configured packet rate and
+/// scan duration.
+pub fn target_budget(config: &Config) -> u64 {
+    let rate = if config.packet_limit_pps > 0 {
+        config.rate.min(config.packet_limit_pps)
+    } else {
+        config.rate
+    };
+    rate.saturating_mul(config.scan_duration_secs.unwrap_or(60 * 5))
+}
 
-        match self {
-            ScanStrategy::Slash0 => slash0::get_ranges(database).await,
-            ScanStrategy::Slash16a => slash16_a::get_ranges(database).await,
-            ScanStrategy::Slash16b => slash16_b::get_ranges(database).await,
-            ScanStrategy::Slash24a => slash24_a::get_ranges(database).await,
-            ScanStrategy::Slash24b => slash24_b::get_ranges(database).await,
-            ScanStrategy::Slash24c => slash24_c::get_ranges(database).await,
-            ScanStrategy::Slash32a => slash32_a::get_ranges(database).await,
-            ScanStrategy::Slash32b => slash32_b::get_ranges(database).await,
-            ScanStrategy::Slash32c => slash32_c::get_ranges(database).await,
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-            ScanStrategy::Rescan1day => {
-                rescan::get_ranges(
-                    database,
-                    &RescanConfig {
-                        rescan_every_secs: 60 * 60 * 2,
-                        last_ping_ago_max_secs: 60 * 60 * 24,
-                        limit: Some(250_000),
-                        sort: Some(Sort::Oldest),
-                        padded: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-            }
-            ScanStrategy::Rescan7days => {
-                rescan::get_ranges(
-                    database,
-                    &RescanConfig {
-                        rescan_every_secs: 60 * 60 * 24,
-                        last_ping_ago_max_secs: 60 * 60 * 24 * 7,
-                        limit: Some(250_000),
-                        sort: Some(Sort::Oldest),
-                        padded: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-            }
-            ScanStrategy::Rescan30days => {
-                rescan::get_ranges(
-                    database,
-                    &RescanConfig {
-                        rescan_every_secs: 60 * 60 * 24 * 7,
-                        last_ping_ago_max_secs: 60 * 60 * 24 * 30,
-                        limit: Some(250_000),
-                        sort: Some(Sort::Random),
-                        padded: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-            }
-            ScanStrategy::Rescan365days => {
-                rescan::get_ranges(
-                    database,
-                    &RescanConfig {
-                        rescan_every_secs: 60 * 60 * 24 * 30,
-                        last_ping_ago_max_secs: 60 * 60 * 24 * 365,
-                        limit: Some(500_000),
-                        sort: Some(Sort::Random),
-                        padded: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-            }
-            ScanStrategy::RescanOlderThan365days => {
-                rescan::get_ranges(
-                    database,
-                    &RescanConfig {
-                        rescan_every_secs: 60 * 60 * 24 * 365,
-                        last_ping_ago_max_secs: 60 * 60 * 24 * 365 * 10,
-                        limit: Some(500_000),
-                        sort: Some(Sort::Random),
-                        padded: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-            }
-        }
+    #[test]
+    fn sweep_wraps_at_end_of_ipv4() {
+        let mut state = SweepState {
+            next_ip: u32::MAX - 4,
+            cycle: 7,
+        };
+
+        let first = state.next_chunk(3).unwrap();
+        assert_eq!(first.start, u32::MAX - 4);
+        assert_eq!(first.end, u32::MAX - 2);
+        assert_eq!(first.len(), 3);
+        state.advance(first);
+        assert_eq!(state.next_ip, u32::MAX - 1);
+        assert_eq!(state.cycle, 7);
+
+        let second = state.next_chunk(10).unwrap();
+        assert_eq!(second.start, u32::MAX - 1);
+        assert_eq!(second.end, u32::MAX);
+        assert_eq!(second.len(), 2);
+        state.advance(second);
+        assert_eq!(state.next_ip, 0);
+        assert_eq!(state.cycle, 8);
+    }
+
+    #[test]
+    fn zero_budget_yields_no_chunk() {
+        assert_eq!(SweepState::default().next_chunk(0), None);
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let path = std::env::temp_dir().join(format!(
+            "matscan-sweep-test-{}.json",
+            process::id()
+        ));
+        let state = SweepState {
+            next_ip: 0x0102_0304,
+            cycle: 42,
+        };
+        state.save_to(&path).unwrap();
+        assert_eq!(SweepState::load_from(&path), state);
+        let _ = fs::remove_file(path);
     }
 }

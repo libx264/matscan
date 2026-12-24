@@ -7,8 +7,8 @@ rate = 100_000
 # Optional hard packet-rate cap (disabled). When nonzero, the effective rate
 # is min(rate, packet_limit_pps). Set to 0 to disable the cap.
 packet_limit_pps = 0
-# sleeps after each scan so slow responses don't get attributed to the wrong strategy
-sleep_secs = 10
+# Delay in seconds between scan cycles (disabled by default; set > 0 to enable)
+sleep_secs = 0
 
 # TCP/IP fingerprint spoofing (passive p0f-style): "windows" (Windows 10/11) or "off"
 p0f = "windows"
@@ -25,7 +25,12 @@ protocol_version = 47
 
 [scanner]
 enabled = true
+# Rescan saved servers at the start of each cycle before the next IPv4 sweep
+# chunk. Set to false to skip rescans and use the whole budget for the sweep.
+rescan_first = true
 
+# Saved servers are randomly rescanned at the start of every scan cycle,
+# before the next chunk of the guaranteed IPv4 sweep (ipv4_sweep.json).
 [rescan]
 enabled = true
 rescan_every_secs = 3600

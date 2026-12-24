@@ -13,7 +13,7 @@ use std::{
 
 use dotenv::dotenv;
 use matscan::{
-    config::{Config, RescanConfig},
+    config::Config,
     control::{ControlCommand, ControlServer, control_socket_path, spawn_server},
     database::{Database, migrate_mongo_to_postgres},
     exclude,
@@ -26,23 +26,15 @@ use matscan::{
         targets::{Ipv4Range, Ipv4Ranges, ScanRange, ScanRanges},
     },
     scanner_status::ScannerStatus,
-    strategies::{ScanStrategy, StrategyPicker},
+    strategies::{ScanStrategy, SweepChunk, SweepState, rescan, target_budget},
     system::{self, DEFAULT_CONFIG_PATH},
     terminal_colors::*,
     tracing::init_tracing,
     web::{self, WebServer},
 };
 use parking_lot::{Mutex, RwLock};
+use rand::seq::SliceRandom;
 use tracing::info;
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum StrategyCategory {
-    Normal,
-    Rescan,
-    // Active fingerprinting was removed; kept so it can be re-enabled.
-    #[allow(dead_code)]
-    Fingerprint,
-}
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
@@ -148,22 +140,19 @@ async fn main() -> eyre::Result<()> {
     }
     if config.debug.only_scan_addr.is_some() {
         info!(
-            "debug.only_scan_addr is set, setting only enabled strategy category to Normal and ignoring exclude ranges"
+            "debug.only_scan_addr is set, scanning only the configured address and ignoring exclude ranges"
         );
         exclude_ranges = Ipv4Ranges::default();
     }
 
     // make sure the strategies in config.scanner.strategies are valid
-    let scan_strategies = config.scanner.strategies.as_ref().map(|strategies| {
-        strategies
-            .iter()
-            .map(|strat| {
-                ScanStrategy::from_str(strat).unwrap_or_else(|_| {
-                    panic!("invalid strategy {strat:?} in config.scanner.strategies")
-                })
-            })
-            .collect::<Vec<_>>()
-    });
+    if let Some(strategies) = config.scanner.strategies.as_ref() {
+        for strat in strategies {
+            ScanStrategy::from_str(strat).unwrap_or_else(|_| {
+                panic!("invalid strategy {strat:?} in config.scanner.strategies")
+            });
+        }
+    }
 
     let scanner = Scanner::new(&config);
     let scanner_seed = scanner.seed;
@@ -238,7 +227,6 @@ async fn main() -> eyre::Result<()> {
         has_ended: has_ended.clone(),
         protocol,
         minecraft_protocol,
-        scan_strategies,
         web: None,
         scanner: None,
         scanner_status,
@@ -334,7 +322,6 @@ struct Runtime {
     has_ended: Arc<AtomicBool>,
     protocol: Arc<RwLock<Box<dyn protocols::Protocol>>>,
     minecraft_protocol: protocols::Minecraft,
-    scan_strategies: Option<Vec<ScanStrategy>>,
     web: Option<WebServer>,
     scanner: Option<ScannerService>,
     scanner_status: Arc<ScannerStatus>,
@@ -346,7 +333,6 @@ impl Runtime {
         // service process starts.
         let firewall = IptablesGuard::install(&self.config.source_port);
         let stop = Arc::new(AtomicBool::new(false));
-        let categories = strategy_categories_for(&self.config);
         let ctx = ScanContext {
             exclude_ranges: self.exclude_ranges.clone(),
             database: self.database.clone(),
@@ -361,7 +347,6 @@ impl Runtime {
         let has_ended = self.has_ended.clone();
         let protocol = self.protocol.clone();
         let minecraft_protocol = self.minecraft_protocol.clone();
-        let scan_strategies = self.scan_strategies.clone();
         let task_status = self.scanner_status.clone();
         self.scanner_status.set_active(true);
         let task = tokio::spawn(async move {
@@ -371,8 +356,6 @@ impl Runtime {
                 has_ended,
                 protocol,
                 minecraft_protocol,
-                scan_strategies,
-                categories,
             )
             .await
             {
@@ -528,77 +511,36 @@ impl Runtime {
     }
 }
 
-fn strategy_categories_for(config: &Config) -> Vec<StrategyCategory> {
-    // `[scanner].enabled` is the master switch: this function is only used
-    // while the scanner is meant to be active, so Normal scanning is always
-    // included.
-    let mut categories = vec![StrategyCategory::Normal];
-    if config.debug.only_scan_addr.is_some() {
-        return categories;
-    }
-    let rescan_enabled = config.rescan.enabled
-        || config.rescan2.enabled
-        || config.rescan3.enabled
-        || config.rescan4.enabled
-        || config.rescan5.enabled;
-    if rescan_enabled {
-        categories.push(StrategyCategory::Rescan);
-    }
-    categories
-}
-
 async fn run_scanner_loop(
-    mut ctx: ScanContext,
+    ctx: ScanContext,
     stop: Arc<AtomicBool>,
     has_ended: Arc<AtomicBool>,
     protocol: Arc<RwLock<Box<dyn protocols::Protocol>>>,
     minecraft_protocol: protocols::Minecraft,
-    scan_strategies: Option<Vec<ScanStrategy>>,
-    strategy_categories: Vec<StrategyCategory>,
 ) -> eyre::Result<()> {
-    let mut strategy_picker = StrategyPicker::default();
-    // the number of times we've done a scan, used for switching between
-    // different strategy categories (rescanning and scanning)
-    let mut i = 0;
-
-    if strategy_categories.is_empty() {
-        println!("no scanner strategy categories enabled, waiting for control commands");
-        return Ok(());
-    }
+    let mut sweep_state = SweepState::load();
+    let only_scan_addr = ctx.config.debug.only_scan_addr;
+    let rescan_first = ctx.config.scanner.rescan_first;
 
     while !stop.load(Ordering::Relaxed) && !has_ended.load(Ordering::Relaxed) {
         let start_time = Instant::now();
 
-        let mut ranges = ScanRanges::default();
+        let mut rescan_ranges: Vec<ScanRange> = Vec::new();
+        let mut main_ranges: Vec<ScanRange> = Vec::new();
+        let mut sweep_chunk: Option<SweepChunk> = None;
 
-        let strategy_category = strategy_categories[i % strategy_categories.len()];
-        i += 1;
+        println!("chosen strategy: {:?}", ScanStrategy::AllIpv4);
+        *protocol.write() = Box::new(minecraft_protocol.clone());
 
-        // if the strategy is none then that means it's a special strategy (either
-        // rescanning or fingerprinting)
-        let mut strategy: Option<ScanStrategy> = None;
-        match strategy_category {
-            StrategyCategory::Normal => {
-                let chosen_strategy = strategy_picker.pick_strategy(scan_strategies.clone());
+        if let Some(addr) = only_scan_addr {
+            main_ranges.push(ScanRange::single(*addr.ip(), addr.port()));
+        } else {
+            let budget = target_budget(&ctx.config);
+            let mut rescan_count: u64 = 0;
 
-                println!("chosen strategy: {chosen_strategy:?}");
-
-                let get_ranges_start = Instant::now();
-                ranges.extend(
-                    chosen_strategy
-                        .get_ranges(&mut ctx.database, &ctx.config)
-                        .await?,
-                );
-                let get_ranges_end = Instant::now();
-                println!("get_ranges took {:?}", get_ranges_end - get_ranges_start);
-
-                strategy = Some(chosen_strategy);
-                *protocol.write() = Box::new(minecraft_protocol.clone());
-            }
-            StrategyCategory::Rescan => {
-                println!("chosen strategy: rescanning");
-
-                // add the ranges we're rescanning
+            if rescan_first {
+                let rescan_start = Instant::now();
+                let mut all_rescan_ranges = Vec::new();
                 for rescan_config in [
                     &ctx.config.rescan,
                     &ctx.config.rescan2,
@@ -606,30 +548,51 @@ async fn run_scanner_loop(
                     &ctx.config.rescan4,
                     &ctx.config.rescan5,
                 ] {
-                    maybe_rescan_with_config(&ctx.database, &mut ranges, rescan_config).await?;
+                    if rescan_config.enabled {
+                        all_rescan_ranges.extend(
+                            rescan::get_ranges(&ctx.database, rescan_config).await?,
+                        );
+                    }
                 }
 
-                *protocol.write() = Box::new(minecraft_protocol.clone());
+                // Saved servers are rescanned first in every cycle. Reserve at
+                // least half of the cycle budget for the guaranteed IPv4 sweep
+                // so a huge server table can never starve full IPv4 coverage.
+                let rescan_budget = budget / 2;
+                let selected_rescan =
+                    take_ranges_within_budget(all_rescan_ranges, rescan_budget);
+                rescan_count = selected_rescan
+                    .iter()
+                    .map(|range| range.count() as u64)
+                    .sum();
+                println!(
+                    "rescan phase: {rescan_count} targets from saved servers (query took {:?})",
+                    rescan_start.elapsed()
+                );
+                rescan_ranges = selected_rescan;
+            } else {
+                println!("rescan phase: skipped (scanner.rescan_first = false)");
             }
-            StrategyCategory::Fingerprint => {
-                println!("chosen strategy: fingerprinting");
 
-                let mut fingerprint_ranges = Vec::new();
-                let mut fingerprint_protocol_versions = HashMap::new();
-                for (addr, protocol_version) in
-                    matscan::strategies::fingerprint::get_addrs_and_protocol_versions(&ctx.database)
-                        .await?
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                {
-                    fingerprint_ranges.push(ScanRange::single(*addr.ip(), addr.port()));
-                    fingerprint_protocol_versions.insert(addr, protocol_version);
-                }
-                ranges.extend(fingerprint_ranges);
-
-                *protocol.write() = Box::new(protocols::MinecraftFingerprinting::new(
-                    fingerprint_protocol_versions,
-                ));
+            let main_budget = budget.saturating_sub(rescan_count);
+            if let Some(chunk) = sweep_state.next_chunk(main_budget) {
+                let percent = (u64::from(chunk.end) + 1) as f64
+                    / (1u64 << 32) as f64
+                    * 100.0;
+                println!(
+                    "ipv4 sweep: cycle {} {} - {} ({} IPs, {:.2}% of cycle)",
+                    chunk.cycle,
+                    std::net::Ipv4Addr::from(chunk.start),
+                    std::net::Ipv4Addr::from(chunk.end),
+                    chunk.len(),
+                    percent,
+                );
+                main_ranges.push(chunk.to_scan_range(25565));
+                sweep_chunk = Some(chunk);
+            } else if budget == 0 {
+                println!(
+                    "ipv4 sweep: scan budget is 0 (rate or scan_duration_secs is 0), not making progress"
+                );
             }
         }
 
@@ -637,15 +600,30 @@ async fn run_scanner_loop(
             break;
         }
 
-        perform_scan(
+        let completed = perform_scan(
             &ctx,
-            ranges,
-            strategy,
+            vec![
+                ScanRanges::new(rescan_ranges),
+                ScanRanges::new(main_ranges),
+            ],
+            Some(ScanStrategy::AllIpv4),
             start_time,
-            &mut strategy_picker,
             &stop,
         )
         .await;
+
+        if let Some(chunk) = sweep_chunk {
+            if completed {
+                sweep_state.advance(chunk);
+                if let Err(err) = sweep_state.save() {
+                    eprintln!("failed to save IPv4 sweep state: {err:#}");
+                }
+            } else {
+                println!(
+                    "ipv4 sweep chunk was interrupted; it will be retried on the next run"
+                );
+            }
+        }
 
         if ctx.config.debug.exit_on_done {
             println!("exit_on_done is true, exiting");
@@ -655,6 +633,28 @@ async fn run_scanner_loop(
 
     println!("scanner stopped");
     Ok(())
+}
+
+/// Shuffle ranges and keep as many as fit within `budget` targets.
+fn take_ranges_within_budget(mut ranges: Vec<ScanRange>, budget: u64) -> Vec<ScanRange> {
+    if budget == 0 {
+        return Vec::new();
+    }
+
+    ranges.shuffle(&mut rand::rng());
+    let mut selected = Vec::new();
+    let mut used: u64 = 0;
+    for range in ranges {
+        let count = range.count() as u64;
+        if count == 0 {
+            continue;
+        }
+        if used.saturating_add(count) <= budget {
+            used += count;
+            selected.push(range);
+        }
+    }
+    selected
 }
 
 struct ScanContext {
@@ -683,15 +683,11 @@ async fn sleep_or_stop(duration: Duration, stop: &Arc<AtomicBool>) -> bool {
 
 async fn perform_scan(
     ctx: &ScanContext,
-    mut ranges: ScanRanges,
+    phases: Vec<ScanRanges>,
     strategy: Option<ScanStrategy>,
     start_time: Instant,
-    strategy_picker: &mut StrategyPicker,
     stop: &Arc<AtomicBool>,
-) {
-    let count_before_exclude = ranges.count();
-    ranges.apply_exclude(&ctx.exclude_ranges);
-
+) -> bool {
     let bad_ips = Ipv4Ranges::new(
         ctx.database
             .shared
@@ -703,56 +699,64 @@ async fn perform_scan(
             .collect::<Vec<_>>(),
     );
 
-    let mut default_port_ranges = Vec::new();
-    for excluded_range in ranges.apply_exclude(&bad_ips) {
-        // we still scan port 25565 on bad ips (ips that have the same
-        // server on every port)
-        default_port_ranges.push(ScanRange::single_port(
-            excluded_range.start,
-            excluded_range.end,
-            25565,
-        ));
-    }
-    ranges.extend(default_port_ranges);
+    let mut count_before_exclude = 0usize;
+    let mut prepared_phases = Vec::new();
+    for mut ranges in phases {
+        count_before_exclude += ranges.count();
+        ranges.apply_exclude(&ctx.exclude_ranges);
 
-    let target_count = ranges.count();
-    let range_count = ranges.ranges().len();
+        let mut default_port_ranges = Vec::new();
+        for excluded_range in ranges.apply_exclude(&bad_ips) {
+            // we still scan port 25565 on bad ips (ips that have the same
+            // server on every port)
+            default_port_ranges.push(ScanRange::single_port(
+                excluded_range.start,
+                excluded_range.end,
+                25565,
+            ));
+        }
+        ranges.extend(default_port_ranges);
+
+        if ranges.count() > 0 {
+            prepared_phases.push(ranges);
+        }
+    }
+
+    let target_count: usize = prepared_phases.iter().map(|ranges| ranges.count()).sum();
+    let range_count: usize = prepared_phases
+        .iter()
+        .map(|ranges| ranges.ranges().len())
+        .sum();
     println!("scanning {target_count} targets ({range_count} ranges)");
     println!(
         "excluded {} targets from this scan",
-        count_before_exclude - target_count
+        count_before_exclude.saturating_sub(target_count)
     );
 
-    // A strategy can yield zero targets (e.g. a rescan tier whose time window
-    // matches nothing). ScanSession can't shuffle an empty set
+    // A cycle can yield zero targets (e.g. a fully excluded sweep chunk and no
+    // eligible saved servers). ScanSession can't shuffle an empty set
     // (PerfectRng::new asserts range != 0), so skip the send entirely.
     if target_count == 0 {
         println!("no targets to scan, skipping");
         {
             let mut shared_process_data = ctx.shared_process_data.lock();
-            process_results(
-                &mut shared_process_data,
-                start_time,
-                strategy,
-                strategy_picker,
-                0,
-            );
+            process_results(&mut shared_process_data, start_time, strategy, 0);
         }
-        // Keep loop cadence so all-empty strategies don't hot-loop the DB.
-        // Never hold shared_process_data across the await: process_pings takes
-        // the same blocking lock on the single tokio worker and would deadlock
-        // the sleep timer.
-        let sleep_secs = ctx.config.sleep_secs.unwrap_or(10);
+        // Keep loop cadence when sleeps are configured so all-empty cycles
+        // don't hot-loop the DB. Never hold shared_process_data across the
+        // await: process_pings takes the same blocking lock on the single tokio
+        // worker and would deadlock the sleep timer.
+        let sleep_secs = ctx.config.sleep_secs.unwrap_or(0);
         if sleep_secs > 0 {
             println!("sleeping for {sleep_secs} seconds");
             sleep_or_stop(Duration::from_secs(sleep_secs), stop).await;
         }
-        return;
+        return true;
     }
 
     // this just spews out syn packets so it doesn't need to know what protocol
     // we're using
-    let session = ScanSession::new(ranges);
+    let session = ScanSession::new(prepared_phases);
     let mut scanner_writer = ctx.scanner_writer.clone();
 
     let configuration_rate = ctx.config.rate;
@@ -762,7 +766,6 @@ async fn perform_scan(
         configuration_rate
     };
     let scanner_seed = ctx.scanner_seed;
-    let scan_duration_secs = ctx.config.scan_duration_secs.unwrap_or(60 * 5);
     let scanner_stop = stop.clone();
     let scanner_status = ctx.scanner_status.clone();
     let scanner_thread = thread::spawn(move || {
@@ -770,7 +773,6 @@ async fn perform_scan(
             max_packets_per_second,
             &mut scanner_writer,
             scanner_seed,
-            scan_duration_secs,
             scanner_stop,
             scanner_status,
         )
@@ -788,7 +790,7 @@ async fn perform_scan(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let processing_time = processing_start.elapsed();
-    let original_sleep_secs = ctx.config.sleep_secs.unwrap_or(10);
+    let original_sleep_secs = ctx.config.sleep_secs.unwrap_or(0);
     // subtract the processing time from the sleep time, but skip the sleep
     // promptly if the scanner was stopped
     if !stop.load(Ordering::Relaxed) && original_sleep_secs > processing_time.as_secs() {
@@ -808,22 +810,21 @@ async fn perform_scan(
         &mut shared_process_data,
         start_time,
         strategy,
-        strategy_picker,
         packets_sent,
     );
+    drop(shared_process_data);
+
+    packets_sent == target_count as u64
 }
 
-/// Print the results of the scan, reset the counters, and update
-/// strategies.json.
+/// Print the results of the scan and reset the counters.
 fn process_results(
     shared_process_data: &mut SharedData,
     start_time: Instant,
     strategy: Option<ScanStrategy>,
-    strategy_picker: &mut StrategyPicker,
     packets_sent: u64,
 ) {
     let total_new = shared_process_data.total_new;
-    let total_new_on_default_port = shared_process_data.total_new_on_default_port;
     let revived = shared_process_data.revived;
     let results = shared_process_data.results;
     shared_process_data.total_new = 0;
@@ -844,28 +845,6 @@ fn process_results(
         info!(
             "Finished adding to database after {elapsed_secs} seconds. Strat: {strategy:?}, updated {results}/{packets_sent}, revived {revived}, added {total_new}, {added_per_minute:.2} new per minute",
         );
-
-        // prioritize finding servers on the default port since they're more likely to
-        // last longer
-        const TOTAL_NEW_MULTIPLIER: f64 = 1.0;
-        const TOTAL_NEW_ON_DEFAULT_PORT_MULTIPLIER: f64 = 5.0;
-        const REVIVED_MULTIPLIER: f64 = 0.1;
-
-        let total_new_score = total_new as f64 * TOTAL_NEW_MULTIPLIER;
-        let total_new_on_default_port_score =
-            total_new_on_default_port as f64 * TOTAL_NEW_ON_DEFAULT_PORT_MULTIPLIER;
-        let revived_score = revived as f64 * REVIVED_MULTIPLIER;
-
-        let unnormalized_score = total_new_score + revived_score + total_new_on_default_port_score;
-
-        // score ends up being servers per hour-ish
-        // (we add 30 seconds so if a strategy finishes very quickly it's not super
-        // biased towards it)
-        let score = (unnormalized_score * 3600.0 / (elapsed.as_secs_f64() + 30.)).round() as usize;
-        println!(
-            "got score {score} from {unnormalized_score} = {total_new_score} + {revived_score} + {total_new_on_default_port_score}"
-        );
-        strategy_picker.update_strategy(strategy, score);
     } else {
         let percent_replied = if packets_sent == 0 {
             0.0
@@ -879,18 +858,6 @@ fn process_results(
             "Finished rescanning after {elapsed_secs} seconds. Sent {packets_sent} SYNs, updated {results}, revived {revived}, {percent_replied:.2}% replied",
         )
     }
-}
-
-/// Get targets to rescan based on the given config and add them to ranges
-async fn maybe_rescan_with_config(
-    database: &Database,
-    ranges: &mut ScanRanges,
-    rescan: &RescanConfig,
-) -> eyre::Result<()> {
-    if rescan.enabled {
-        ranges.extend(matscan::strategies::rescan::get_ranges(database, rescan).await?);
-    }
-    Ok(())
 }
 
 pub struct ProcessingTask {

@@ -189,6 +189,8 @@ mod tests {
         assert_eq!(config.web.bind_addr, "127.0.0.1:8080");
         assert!(config.web.enabled);
         assert!(config.scanner.enabled);
+        assert!(config.scanner.rescan_first);
+        assert_eq!(config.sleep_secs, Some(0));
         assert_eq!(config.rate, 100_000);
         assert_eq!(config.packet_limit_pps, 0);
         assert_eq!(config.p0f, crate::config::P0fProfile::Windows);

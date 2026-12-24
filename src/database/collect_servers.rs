@@ -42,13 +42,31 @@ impl CacheItem {
     }
 }
 
+impl CollectServersCache {
+    fn item(&self, filter: CollectServersFilter) -> &CacheItem {
+        match filter {
+            CollectServersFilter::Active30d => &self.servers_30_days,
+            CollectServersFilter::Active365d => &self.servers_365_days,
+            CollectServersFilter::New => &self.servers_new,
+        }
+    }
+
+    fn item_mut(&mut self, filter: CollectServersFilter) -> &mut CacheItem {
+        match filter {
+            CollectServersFilter::Active30d => &mut self.servers_30_days,
+            CollectServersFilter::Active365d => &mut self.servers_365_days,
+            CollectServersFilter::New => &mut self.servers_new,
+        }
+    }
+}
+
 pub enum UpdateResult {
     Inserted,
     UpdatedAndRevived,
     Updated,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum CollectServersFilter {
     /// Was alive in the past 30 days
     Active30d,
@@ -65,53 +83,31 @@ impl Database {
     ) -> eyre::Result<Box<[SocketAddrV4]>> {
         info!("Collecting servers with filter {filter:?}");
 
+        let cached: Option<Box<[SocketAddrV4]>> = {
+            let shared = self.shared.lock();
+            shared
+                .collect_servers_cache
+                .item(filter)
+                .get_servers()
+                .map(Into::into)
+        };
+        if let Some(cached) = cached {
+            return Ok(cached);
+        }
+
         let query = match filter {
-            CollectServersFilter::Active30d => {
-                if let Some(cached) = self
-                    .shared
-                    .lock()
-                    .collect_servers_cache
-                    .servers_30_days
-                    .get_servers()
-                {
-                    return Ok(cached.into());
-                }
-
-                sqlx::query(
-                    "SELECT ip, port FROM servers WHERE last_pinged > NOW() - INTERVAL '30 days'",
-                )
-            }
+            CollectServersFilter::Active30d => sqlx::query(
+                "SELECT ip, port FROM servers WHERE last_pinged > NOW() - INTERVAL '30 days'",
+            ),
             CollectServersFilter::New => {
-                if let Some(cached) = self
-                    .shared
-                    .lock()
-                    .collect_servers_cache
-                    .servers_new
-                    .get_servers()
-                {
-                    return Ok(cached.into());
-                }
-
                 // inserted in the past 7 days
                 sqlx::query(
                     "SELECT ip, port FROM servers WHERE first_pinged > NOW() - INTERVAL '7 days'",
                 )
             }
-            CollectServersFilter::Active365d => {
-                if let Some(cached) = self
-                    .shared
-                    .lock()
-                    .collect_servers_cache
-                    .servers_365_days
-                    .get_servers()
-                {
-                    return Ok(cached.into());
-                }
-
-                sqlx::query(
-                    "SELECT ip, port FROM servers WHERE last_pinged > NOW() - INTERVAL '365 days'",
-                )
-            }
+            CollectServersFilter::Active365d => sqlx::query(
+                "SELECT ip, port FROM servers WHERE last_pinged > NOW() - INTERVAL '365 days'",
+            ),
         };
 
         let mut rows = query.fetch(&self.pool);
@@ -131,29 +127,11 @@ impl Database {
         info!("Finished collecting {} servers", servers.len());
 
         let servers_cloned = servers.clone();
-        match filter {
-            CollectServersFilter::Active30d => {
-                self.shared
-                    .lock()
-                    .collect_servers_cache
-                    .servers_30_days
-                    .set_servers(servers_cloned);
-            }
-            CollectServersFilter::New => {
-                self.shared
-                    .lock()
-                    .collect_servers_cache
-                    .servers_30_days
-                    .set_servers(servers_cloned);
-            }
-            CollectServersFilter::Active365d => {
-                self.shared
-                    .lock()
-                    .collect_servers_cache
-                    .servers_30_days
-                    .set_servers(servers_cloned);
-            }
-        };
+        self.shared
+            .lock()
+            .collect_servers_cache
+            .item_mut(filter)
+            .set_servers(servers_cloned);
 
         Ok(servers)
     }
@@ -212,4 +190,45 @@ pub fn to_subnet_24_ranges(known_servers: &[SocketAddrV4]) -> FxHashMap<(u8, u8,
         range.ports = combined.iter().map(|(_, port)| *port).collect();
     }
     ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CollectServersCache, CollectServersFilter};
+    use std::net::{Ipv4Addr, SocketAddrV4};
+
+    fn server(last_octet: u8) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, last_octet), 25565)
+    }
+
+    #[test]
+    fn caches_filters_independently() {
+        let mut cache = CollectServersCache::default();
+        let thirty_days = vec![server(1)].into_boxed_slice();
+        let one_year = vec![server(2), server(3)].into_boxed_slice();
+        let new_servers = vec![server(4), server(5), server(6)].into_boxed_slice();
+
+        cache
+            .item_mut(CollectServersFilter::Active30d)
+            .set_servers(thirty_days.clone());
+        cache
+            .item_mut(CollectServersFilter::Active365d)
+            .set_servers(one_year.clone());
+        cache
+            .item_mut(CollectServersFilter::New)
+            .set_servers(new_servers.clone());
+
+        assert_eq!(
+            cache.item(CollectServersFilter::Active30d).get_servers(),
+            Some(thirty_days.as_ref())
+        );
+        assert_eq!(
+            cache.item(CollectServersFilter::Active365d).get_servers(),
+            Some(one_year.as_ref())
+        );
+        assert_eq!(
+            cache.item(CollectServersFilter::New).get_servers(),
+            Some(new_servers.as_ref())
+        );
+    }
 }

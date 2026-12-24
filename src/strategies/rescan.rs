@@ -22,15 +22,16 @@ pub enum Sort {
 pub async fn get_ranges(database: &Database, opts: &RescanConfig) -> eyre::Result<Vec<ScanRange>> {
     let mut ranges = FxHashSet::default();
 
-    let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(format!(
-        "
-        SELECT ip, port FROM servers
-        WHERE
-            last_pinged > NOW() - INTERVAL '{} seconds'
-            AND last_pinged < NOW() - INTERVAL '{} seconds'
-        ",
-        opts.last_ping_ago_max_secs as i64, opts.rescan_every_secs as i64
-    ));
+    // Saved servers are rescanned at the start of every scan cycle; the old
+    // rescan_every_secs minimum-age filter is intentionally not applied.
+    let mut qb: QueryBuilder<'_, Postgres> =
+        QueryBuilder::new("SELECT ip, port FROM servers WHERE TRUE");
+    if let Some(last_ping_ago_max_secs) = opts.last_ping_ago_max_secs {
+        qb.push(format!(
+            " AND last_pinged > NOW() - INTERVAL '{} seconds'",
+            last_ping_ago_max_secs as i64
+        ));
+    }
 
     if !opts.filter_sql.is_empty() {
         // this could result in sql injection, but the config is considered to be
@@ -47,7 +48,7 @@ pub async fn get_ranges(database: &Database, opts: &RescanConfig) -> eyre::Resul
         .aliased_ips_to_allowed_port
         .to_owned();
 
-    let sort = opts.sort.unwrap_or(Sort::Oldest);
+    let sort = opts.sort.unwrap_or(Sort::Random);
 
     match sort {
         Sort::Random => {

@@ -21,11 +21,9 @@ pub struct Config {
     #[serde(default = "default_packet_limit_pps")]
     pub packet_limit_pps: u64,
 
-    /// The number of seconds to sleep after each scan. You can set this to 0
-    /// if you want, but it mostly helps avoid pings being associated to the
-    /// wrong strategy.
-    ///
-    /// Defaults to 10 seconds.
+    /// Number of seconds to wait between scan cycles. Disabled (0) by
+    /// default. You can set this to a positive value to leave a delay between
+    /// cycles.
     #[serde(default)]
     pub sleep_secs: Option<u64>,
 
@@ -49,9 +47,9 @@ pub struct Config {
     #[serde(default)]
     pub p0f: P0fProfile,
 
-    /// The maximum amount of time each scan will take. Defaults to 5 minutes.
-    /// You should probably leave it as the default unless you're debugging
-    /// something to do with switching strategies.
+    /// The maximum amount of time each scan should take. The scanner sizes
+    /// each IPv4 sweep chunk from `rate * scan_duration_secs`, so every scan
+    /// finishes roughly within this duration. Defaults to 5 minutes.
     #[serde(default)]
     pub scan_duration_secs: Option<u64>,
 
@@ -64,6 +62,9 @@ pub struct Config {
 
     pub scanner: ScannerConfig,
 
+    /// Saved servers (from `[rescan]`, `[rescan2]`, ...) are randomly
+    /// rescanned at the start of every scan cycle, before the next chunk of
+    /// the guaranteed IPv4 sweep, unless `[scanner].rescan_first` is false.
     // useful if you want do be doing rescanning with different options
     #[serde(default)]
     pub rescan: RescanConfig,
@@ -153,26 +154,40 @@ pub struct TargetConfig {
 #[serde(deny_unknown_fields)]
 pub struct ScannerConfig {
     pub enabled: bool,
-    /// The list of strategies that we'll use to scan. By default all strategies
-    /// are included. Strategy names are the same ones as in
-    /// strategies.json.
+    /// Rescan saved servers at the start of each scan cycle, before the next
+    /// shuffled IPv4 sweep chunk. Defaults to true. Set to false to skip
+    /// rescans and spend the whole cycle on the guaranteed IPv4 sweep.
+    #[serde(default = "default_rescan_first")]
+    pub rescan_first: bool,
+    /// The list of strategies that we'll use to scan. The current scanner has
+    /// a single strategy, `AllIpv4`, which guarantees complete IPv4 coverage.
+    /// Legacy strategy names are accepted as aliases.
     #[serde(default)]
     pub strategies: Option<Vec<String>>,
+}
+
+fn default_rescan_first() -> bool {
+    true
 }
 
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RescanConfig {
     pub enabled: bool,
+    /// Kept for config compatibility. Saved servers are now randomly rescanned
+    /// at the beginning of every scan cycle, before the IPv4 sweep, unless
+    /// `[scanner].rescan_first` is false.
     pub rescan_every_secs: u64,
 
     #[serde(default)]
     pub players_online_ago_max_secs: Option<u64>,
 
     /// The maximum number of seconds since the last ping to consider a server
-    /// for rescanning.
-    #[serde(default = "default_last_ping_ago_max_secs")]
-    pub last_ping_ago_max_secs: u64,
+    /// for rescanning. If omitted, there is no age upper bound: any saved
+    /// server selected by the other filters is eligible for the random rescan
+    /// phase.
+    #[serde(default)]
+    pub last_ping_ago_max_secs: Option<u64>,
 
     pub limit: Option<usize>,
     #[serde(default)]
@@ -180,14 +195,11 @@ pub struct RescanConfig {
     #[serde(default)]
     pub sort: Option<crate::strategies::rescan::Sort>,
 
-    /// Whether we should add some extra random IPs to scan, to avoid
-    /// overloading our server from receiving too many valid responses at once.
+    /// Legacy option from the old adaptive strategies. If true, rescan
+    /// entries on port 25565 expand to their whole /16. Disabled by default;
+    /// the main IPv4 sweep already covers every address.
     #[serde(default)]
     pub padded: bool,
-}
-fn default_last_ping_ago_max_secs() -> u64 {
-    // 2 hours
-    60 * 60 * 2
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -231,4 +243,54 @@ pub struct DebugConfig {
     pub simulate_rx_loss: f32,
     #[serde(default)]
     pub simulate_tx_loss: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE_CONFIG: &str = r#"
+postgres_uri = "postgres://localhost/matscan"
+rate = 1000
+
+[target]
+addr = "matscan"
+port = 1337
+protocol_version = 47
+
+[scanner]
+enabled = true
+"#;
+
+    #[test]
+    fn legacy_config_defaults_to_rescan_first_and_no_sleep() {
+        let config: Config = toml::from_str(BASE_CONFIG).unwrap();
+        assert!(config.scanner.rescan_first);
+        assert_eq!(config.sleep_secs, None);
+        assert_eq!(config.sleep_secs.unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn rescan_first_and_sleep_are_configurable() {
+        let raw = r#"
+postgres_uri = "postgres://localhost/matscan"
+rate = 1000
+sleep_secs = 10
+
+[target]
+addr = "matscan"
+port = 1337
+protocol_version = 47
+
+[scanner]
+enabled = true
+rescan_first = false
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert!(!config.scanner.rescan_first);
+        assert_eq!(config.sleep_secs, Some(10));
+
+        let misplaced = format!("rescan_first = true\n{BASE_CONFIG}");
+        assert!(toml::from_str::<Config>(&misplaced).is_err());
+    }
 }

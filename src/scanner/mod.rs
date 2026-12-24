@@ -483,9 +483,16 @@ impl ScannerReceiver {
     }
 }
 
-pub struct ScanSession {
+pub struct ScanPhase {
     pub rng: PerfectRng,
     pub ranges: StaticScanRanges,
+}
+
+/// A scan consists of one or more ordered phases. Targets are shuffled and
+/// sent phase by phase, so a rescans phase is completely sent before the main
+/// IPv4 sweep phase starts.
+pub struct ScanSession {
+    pub phases: Vec<ScanPhase>,
 }
 
 /// The state stored for active connections. We try to keep this existing for
@@ -513,25 +520,43 @@ pub struct ConnState {
 }
 
 impl ScanSession {
-    pub fn new(ranges: ScanRanges) -> Self {
-        Self {
-            rng: PerfectRng::new(ranges.count() as u64, rand::random(), 3),
-            ranges: ranges.to_static(),
-        }
+    pub fn new(phases: Vec<ScanRanges>) -> Self {
+        let phases = phases
+            .into_iter()
+            .filter_map(|ranges| {
+                let count = ranges.count();
+                if count == 0 {
+                    return None;
+                }
+                Some(ScanPhase {
+                    rng: PerfectRng::new(count as u64, rand::random(), 3),
+                    ranges: ranges.to_static(),
+                })
+            })
+            .collect();
+        Self { phases }
     }
 
-    /// Run the scanner for `scan_duration_secs` and then sleep for
-    /// `sleep_secs`.
+    pub fn count(&self) -> usize {
+        self.phases
+            .iter()
+            .map(|phase| phase.ranges.count)
+            .sum()
+    }
+
+    /// Send every target in every phase, shuffled within each phase.
     ///
-    /// Stops promptly when `stop` is set.
+    /// The caller sizes the phases so the whole scan fits the configured rate
+    /// budget. There is no early time-based cutoff: a chunk is either sent
+    /// completely (and its IPv4 sweep cursor can advance) or interrupted by
+    /// `stop` and retried later.
     ///
-    /// Returns the number of packets sent.
+    /// Stops promptly when `stop` is set. Returns the number of packets sent.
     pub fn run(
         self,
         max_packets_per_second: u64,
         scanner_writer: &mut StatelessTcpWriteHalf,
         seed: u64,
-        scan_duration_secs: u64,
         stop: Arc<AtomicBool>,
         scanner_status: Arc<ScannerStatus>,
     ) -> u64 {
@@ -542,16 +567,23 @@ impl ScanSession {
             libc::setpriority(libc::PRIO_PROCESS, 0, 10);
         }
 
+        let target_count = self.count() as u64;
+        if target_count == 0 {
+            scanner_status.set_kpps(0.0);
+            println!("Finished sending 0 packets.");
+            return 0;
+        }
+        if max_packets_per_second == 0 {
+            scanner_status.set_kpps(0.0);
+            println!("packet rate is 0, not sending any packets");
+            return 0;
+        }
+
         let mut throttler = Throttler::new(max_packets_per_second);
 
         let mut packets_sent: u64 = 0;
-
-        let target_count = u64::min(
-            self.ranges.count as u64,
-            max_packets_per_second * scan_duration_secs,
-        );
-
-        let start = Instant::now();
+        let mut phase_index = 0usize;
+        let mut phase_sent: u64 = 0;
 
         let mut packets_sent_last_print = 0;
         let mut last_print_time = Instant::now();
@@ -619,11 +651,25 @@ impl ScanSession {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let shuffled_index = self.rng.shuffle(packets_sent);
-                let destination_addr = self.ranges.index(shuffled_index as usize);
+
+                while phase_index < self.phases.len()
+                    && phase_sent >= self.phases[phase_index].ranges.count as u64
+                {
+                    phase_index += 1;
+                    phase_sent = 0;
+                }
+
+                let phase = match self.phases.get(phase_index) {
+                    Some(phase) => phase,
+                    None => break,
+                };
+
+                let shuffled_index = phase.rng.shuffle(phase_sent);
+                let destination_addr = phase.ranges.index(shuffled_index as usize);
                 trace!("sending syn to {destination_addr}");
                 scanner_writer.send_syn(destination_addr, cookie(&destination_addr, seed));
                 packets_sent += 1;
+                phase_sent += 1;
             }
 
             if stop.load(Ordering::Relaxed) {
@@ -631,11 +677,6 @@ impl ScanSession {
             }
             if packets_sent >= target_count {
                 println!("Finished sending {packets_sent} packets.");
-                break;
-            }
-            // if it's been more than 5 minutes since we started, finish the scan
-            else if (Instant::now() - start).as_secs() > scan_duration_secs {
-                println!("{scan_duration_secs} seconds passed, finishing scan.");
                 break;
             }
         }
