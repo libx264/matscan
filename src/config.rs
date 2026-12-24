@@ -33,8 +33,8 @@ pub struct Config {
     ///
     /// The range is firewalled automatically with iptables while the scanner
     /// is active so the OS doesn't reset incoming connections; replies for
-    /// existing connections of other programs are accepted first. The rules
-    /// are removed when the scanner stops.
+    /// existing connections of other programs and loopback traffic are
+    /// accepted first. The rules are removed when the scanner stops.
     ///
     /// This can be either a number like 61000 or a table like
     /// `{ min = 49152, max = 65535 }`.

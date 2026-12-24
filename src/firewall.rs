@@ -10,7 +10,9 @@
 //! ephemeral port inside the scanner's range (Windows 49152-65535 overlaps
 //! Linux's 32768-60999 range). Their SYN-ACK/data packets are tracked by
 //! conntrack as ESTABLISHED/RELATED, so those are explicitly accepted before
-//! the DROP rule.
+//! the DROP rule. Loopback traffic is accepted as well: local services (such
+//! as OpenCode's background server) may bind a random ephemeral port in this
+//! range and must stay reachable from localhost while the scanner is active.
 
 use std::process::{Command, Stdio};
 
@@ -18,6 +20,7 @@ use crate::scanner::SourcePort;
 
 pub struct IptablesGuard {
     rules: Vec<Vec<String>>,
+    dport: String,
     installed: bool,
 }
 
@@ -58,76 +61,88 @@ pub fn remove_rules(rules: &[Vec<String>]) -> bool {
     removed
 }
 
+fn build_rules(dport: &str) -> Vec<Vec<String>> {
+    let accept_rule = vec![
+        "INPUT".to_string(),
+        "-p".to_string(),
+        "tcp".to_string(),
+        "--dport".to_string(),
+        dport.to_string(),
+        "-m".to_string(),
+        "conntrack".to_string(),
+        "--ctstate".to_string(),
+        "ESTABLISHED,RELATED".to_string(),
+        "-j".to_string(),
+        "ACCEPT".to_string(),
+    ];
+    let loopback_rule = vec![
+        "INPUT".to_string(),
+        "-i".to_string(),
+        "lo".to_string(),
+        "-p".to_string(),
+        "tcp".to_string(),
+        "--dport".to_string(),
+        dport.to_string(),
+        "-j".to_string(),
+        "ACCEPT".to_string(),
+    ];
+    let drop_rule = vec![
+        "INPUT".to_string(),
+        "-p".to_string(),
+        "tcp".to_string(),
+        "--dport".to_string(),
+        dport.to_string(),
+        "-j".to_string(),
+        "DROP".to_string(),
+    ];
+    vec![accept_rule, loopback_rule, drop_rule]
+}
+
 impl IptablesGuard {
     pub fn install(source_port: &SourcePort) -> Self {
         let dport = source_port.iptables_port_spec();
-        let accept_rule = vec![
-            "INPUT".to_string(),
-            "-p".to_string(),
-            "tcp".to_string(),
-            "--dport".to_string(),
-            dport.clone(),
-            "-m".to_string(),
-            "conntrack".to_string(),
-            "--ctstate".to_string(),
-            "ESTABLISHED,RELATED".to_string(),
-            "-j".to_string(),
-            "ACCEPT".to_string(),
-        ];
-        let drop_rule = vec![
-            "INPUT".to_string(),
-            "-p".to_string(),
-            "tcp".to_string(),
-            "--dport".to_string(),
-            dport.clone(),
-            "-j".to_string(),
-            "DROP".to_string(),
-        ];
 
         let mut guard = Self {
-            rules: vec![accept_rule, drop_rule],
+            rules: build_rules(&dport),
+            dport,
             installed: false,
         };
 
         // Remove stale copies from a previous crash so the rules stay unique.
         remove_rules(&guard.rules);
 
-        let accept_installed = match iptables("-A", &guard.rules[0]) {
-            Ok(status) if status.success() => true,
-            Ok(status) => {
-                eprintln!(
-                    "warning: failed to install iptables conntrack ACCEPT rule for tcp destination port(s) {dport}: {status}"
-                );
-                false
-            }
-            Err(error) => {
-                eprintln!(
-                    "warning: failed to run iptables to install conntrack ACCEPT rule for tcp destination port(s) {dport}: {error}"
-                );
-                false
-            }
-        };
-
-        if accept_installed {
-            match iptables("-A", &guard.rules[1]) {
-                Ok(status) if status.success() => {
-                    guard.installed = true;
-                    eprintln!(
-                        "iptables: added INPUT rules for tcp destination port(s) {dport} (accept ESTABLISHED/RELATED, drop the rest)"
-                    );
-                }
+        let descriptions = ["conntrack ACCEPT", "loopback ACCEPT", "DROP"];
+        let mut installed_count = 0;
+        for (rule, description) in guard.rules.iter().zip(descriptions) {
+            match iptables("-A", rule) {
+                Ok(status) if status.success() => installed_count += 1,
                 Ok(status) => {
                     eprintln!(
-                        "warning: failed to install iptables DROP rule for tcp destination port(s) {dport}: {status}"
+                        "warning: failed to install iptables {description} rule for tcp destination port(s) {}: {status}",
+                        guard.dport
                     );
-                    remove_rule(&guard.rules[0]);
+                    break;
                 }
                 Err(error) => {
                     eprintln!(
-                        "warning: failed to run iptables to install DROP rule for tcp destination port(s) {dport}: {error}"
+                        "warning: failed to run iptables to install {description} rule for tcp destination port(s) {}: {error}",
+                        guard.dport
                     );
-                    remove_rule(&guard.rules[0]);
+                    break;
                 }
+            }
+        }
+
+        if installed_count == guard.rules.len() {
+            guard.installed = true;
+            eprintln!(
+                "iptables: added INPUT rules for tcp destination port(s) {} (accept ESTABLISHED/RELATED and loopback, drop the rest)",
+                guard.dport
+            );
+        } else {
+            // Roll back any rules that did get installed.
+            for rule in guard.rules.iter().take(installed_count).rev() {
+                remove_rule(rule);
             }
         }
 
@@ -144,9 +159,9 @@ impl IptablesGuard {
         }
         self.installed = false;
         if remove_rules(&self.rules) {
-            let dport = &self.rules[1][4];
             eprintln!(
-                "iptables: removed INPUT rules for tcp destination port(s) {dport}"
+                "iptables: removed INPUT rules for tcp destination port(s) {}",
+                self.dport
             );
         }
     }
@@ -155,5 +170,27 @@ impl IptablesGuard {
 impl Drop for IptablesGuard {
     fn drop(&mut self) {
         self.cleanup();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_rules;
+
+    #[test]
+    fn accepts_established_and_loopback_before_dropping() {
+        let rules = build_rules("49152:65535");
+        assert_eq!(rules.len(), 3);
+
+        assert!(rules[0].windows(2).any(|pair| pair == ["-m", "conntrack"]));
+        assert!(rules[0].iter().any(|arg| arg == "ESTABLISHED,RELATED"));
+        assert_eq!(rules[0].last().unwrap(), "ACCEPT");
+
+        assert!(rules[1].windows(2).any(|pair| pair == ["-i", "lo"]));
+        assert!(rules[1].windows(2).any(|pair| pair == ["--dport", "49152:65535"]));
+        assert_eq!(rules[1].last().unwrap(), "ACCEPT");
+
+        assert!(rules[2].windows(2).any(|pair| pair == ["--dport", "49152:65535"]));
+        assert_eq!(rules[2].last().unwrap(), "DROP");
     }
 }
