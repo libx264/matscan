@@ -2,22 +2,11 @@
 
 postgres_uri = 'postgres://postgres@localhost/matscan'
 
-# packets per second (upper bound; still limited by packet_limit_pps)
+# packets per second
 rate = 100_000
-# Hard packet-rate cap. Packets are always sent one at a time with pacing
-# between individual packets, never in bursts. The effective rate is
-# min(rate, packet_limit_pps). Set to 0 to disable the cap.
-packet_limit_pps = 2_000
-# Server bandwidth limit in Mbps. matscan monitors the default interface and
-# reduces the scan rate linearly above 75% load, pausing (0 pps) at 95% load so
-# other services such as sing-box are not affected. Set to 0 to disable.
-network_limit_mbps = 1000
-# Packet priority: if another program (sing-box, ssh, etc.) sends even a single
-# IP packet, throttle scanning down to packet_priority_rate_pps for the cooldown.
-packet_priority = true
-packet_priority_cooldown_ms = 500
-# Scan rate while yielding to other programs' traffic. 0 pauses completely.
-packet_priority_rate_pps = 100
+# Optional hard packet-rate cap (disabled). When nonzero, the effective rate
+# is min(rate, packet_limit_pps). Set to 0 to disable the cap.
+packet_limit_pps = 0
 # sleeps after each scan so slow responses don't get attributed to the wrong strategy
 sleep_secs = 10
 

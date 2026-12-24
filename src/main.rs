@@ -16,7 +16,6 @@ use matscan::{
     processing::{SharedData, process_pings},
     scanner::{
         ScanSession, Scanner, ScannerReceiver,
-        bandwidth::NetworkMonitor,
         protocols::{self},
         targets::{Ipv4Range, Ipv4Ranges, ScanRange, ScanRanges},
     },
@@ -119,37 +118,10 @@ async fn main() -> eyre::Result<()> {
     eprintln!("p0f spoofing profile: {:?}", config.p0f);
 
     let scanner = Scanner::new(&config);
-    let network_monitor = NetworkMonitor::start(
-        scanner.interface_name.clone(),
-        config.network_limit_mbps,
-        config.packet_limit_pps,
-        config.packet_priority,
-        Duration::from_millis(config.packet_priority_cooldown_ms),
-        config.packet_priority_rate_pps,
-    );
-    if network_monitor.is_enabled() {
+    if config.packet_limit_pps > 0 {
         eprintln!(
-            "network auto-throttle: interface {} (packet limit: {}, bandwidth limit: {} Mbps, packet priority: {})",
-            scanner.interface_name,
-            if network_monitor.is_packet_limit_enabled() {
-                format!("{} pps", network_monitor.packet_limit_pps())
-            } else {
-                "off".to_string()
-            },
-            if network_monitor.is_bandwidth_enabled() {
-                format!("{}", network_monitor.limit_mbps())
-            } else {
-                "off".to_string()
-            },
-            if network_monitor.is_packet_priority_enabled() {
-                format!(
-                    "on, {} ms cooldown, {} pps while other traffic is active",
-                    config.packet_priority_cooldown_ms,
-                    network_monitor.packet_priority_rate_pps()
-                )
-            } else {
-                "off".to_string()
-            }
+            "packet limit: {} pps (configured rate: {} pps)",
+            config.packet_limit_pps, config.rate
         );
     }
     let mut strategy_picker = StrategyPicker::default();
@@ -249,7 +221,6 @@ async fn main() -> eyre::Result<()> {
         config,
         scanner_seed,
         shared_process_data,
-        network_monitor,
     };
 
     loop {
@@ -366,7 +337,6 @@ struct ScanContext {
     config: Config,
     scanner_seed: u64,
     shared_process_data: Arc<Mutex<SharedData>>,
-    network_monitor: NetworkMonitor,
 }
 
 async fn perform_scan(
@@ -442,17 +412,20 @@ async fn perform_scan(
     let session = ScanSession::new(ranges);
     let mut scanner_writer = ctx.scanner_writer.clone();
 
-    let max_packets_per_second = ctx.config.rate;
+    let configuration_rate = ctx.config.rate;
+    let max_packets_per_second = if ctx.config.packet_limit_pps > 0 {
+        configuration_rate.min(ctx.config.packet_limit_pps)
+    } else {
+        configuration_rate
+    };
     let scanner_seed = ctx.scanner_seed;
     let scan_duration_secs = ctx.config.scan_duration_secs.unwrap_or(60 * 5);
-    let network_monitor = ctx.network_monitor.clone();
     let scanner_thread = thread::spawn(move || {
         session.run(
             max_packets_per_second,
             &mut scanner_writer,
             scanner_seed,
             scan_duration_secs,
-            network_monitor,
         )
     });
 

@@ -60,13 +60,11 @@ source_port = { min = 49152, max = 65535 }
 
 The matching iptables `DROP` rule for the source port range is installed automatically on startup and removed when matscan stops (including Ctrl+C/SIGTERM). This prevents the kernel from replying with RST to incoming SYN-ACK packets.
 
-### Packet-level throttling and priority
+### Packet rate limit
 
-matscan sends packets one at a time with pacing between every individual packet, never in bursts:
+Scanning is paced with a token bucket at `rate` packets per second. No dynamic throttling (interface bandwidth or other-traffic priority) is performed.
 
-- `packet_limit_pps` (default `2000`) is a hard packet-rate cap on top of `rate`: the effective rate is `min(rate, packet_limit_pps)`. Set it to `0` to disable the cap (packets are still paced individually at `rate`).
-- `network_limit_mbps` (default `1000` = 1 Gbps) monitors the default interface throughput: below 75% utilization the capped rate applies, from 75%–95% it is reduced linearly, and at 95% and above scanning pauses (`0 pps`). Set to `0` to disable bandwidth throttling.
-- `packet_priority` (default `true`) gives other programs' packets priority. matscan's SYNs are sent through an `AF_PACKET` raw socket and bypass the kernel IP stack, so `/proc/net/snmp` and `/proc/net/snmp6` count packets sent by other programs (sing-box, ssh, etc.) but not matscan's own packets. matscan checks these counters every 5 ms; as soon as another program sends even a single IP packet, scanning is throttled down to `packet_priority_rate_pps` (default `100`, still one packet at a time) for `packet_priority_cooldown_ms` (default `500` ms). The small retry rate allows scanning to keep making slow progress on a busy server without competing with other services; set `packet_priority_rate_pps = 0` to pause completely while other traffic is active. Set `packet_priority = false` (or `packet_priority_cooldown_ms = 0`) to disable packet priority.
+- `packet_limit_pps` (default `0`, disabled) is an optional hard packet-rate cap on top of `rate`: when nonzero, the effective rate is `min(rate, packet_limit_pps)`. Set it to `0` to disable the cap.
 
 The scanner send thread also runs with lower CPU priority (`nice 10`) and backs off instead of busy-spinning when the kernel send queue is full.
 
