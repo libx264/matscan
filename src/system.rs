@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn embedded_defaults_are_valid() {
         let config: Config = toml::from_str(DEFAULT_CONFIG_TOML).unwrap();
-        assert_eq!(config.web.bind_addr, "0.0.0.0:8080");
+        assert_eq!(config.web.bind_addr, "127.0.0.1:8080");
         assert!(config.web.enabled);
         assert!(config.scanner.enabled);
         assert_eq!(config.rate, 100_000);
