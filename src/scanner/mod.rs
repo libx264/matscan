@@ -31,6 +31,7 @@ use crate::{
     net::tcp::{StatelessTcp, StatelessTcpWriteHalf},
     processing::SharedData,
     scanner::protocols::{ParseResponseError, Response},
+    scanner_status::ScannerStatus,
 };
 
 pub struct Scanner {
@@ -532,6 +533,7 @@ impl ScanSession {
         seed: u64,
         scan_duration_secs: u64,
         stop: Arc<AtomicBool>,
+        scanner_status: Arc<ScannerStatus>,
     ) -> u64 {
         // Linux nice values are per-thread: let other services win CPU
         // contention while still using all idle CPU.
@@ -553,11 +555,24 @@ impl ScanSession {
 
         let mut packets_sent_last_print = 0;
         let mut last_print_time = Instant::now();
+        let mut status_packets_sent = 0;
+        let mut last_status_time = Instant::now();
+        scanner_status.set_kpps(0.0);
 
         loop {
             if stop.load(Ordering::Relaxed) {
                 println!("scanner stop requested, stopping send loop");
                 break;
+            }
+
+            // Update the live packet rate shown by the web interface.
+            if last_status_time.elapsed() >= Duration::from_millis(500) {
+                let elapsed = last_status_time.elapsed().as_secs_f64();
+                let packets_per_second =
+                    (packets_sent - status_packets_sent) as f64 / elapsed.max(f64::MIN_POSITIVE);
+                scanner_status.set_kpps(packets_per_second / 1_000.0);
+                status_packets_sent = packets_sent;
+                last_status_time = Instant::now();
             }
 
             // print info about packets per second every 5 seconds
@@ -625,6 +640,7 @@ impl ScanSession {
             }
         }
 
+        scanner_status.set_kpps(0.0);
         packets_sent
     }
 }

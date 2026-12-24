@@ -362,6 +362,37 @@ pub async fn insert_server_to_db(
     let query = qb.build();
     query.execute(&db.pool).await?;
 
+    // Record online history and update the running average / peak values.
+    if let Some(online_players) = r.online_players {
+        let sample_online = online_players.max(0);
+        sqlx::query(
+            r#"
+            WITH inserted AS (
+                INSERT INTO server_online_history
+                    (server_ip, server_port, recorded_at, online_players, max_players)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (server_ip, server_port, recorded_at) DO NOTHING
+                RETURNING 1
+            )
+            UPDATE servers
+            SET
+                online_players_avg = (
+                    COALESCE(online_players_avg, 0) * online_samples + $4::double precision
+                ) / (online_samples + 1),
+                online_players_max = GREATEST(COALESCE(online_players_max, 0), $4, 0),
+                online_samples = online_samples + 1
+            WHERE ip = $1 AND port = $2 AND EXISTS (SELECT 1 FROM inserted)
+            "#,
+        )
+        .bind(PgU32(target.ip().to_bits()))
+        .bind(PgU16(target.port()))
+        .bind(now.naive_utc())
+        .bind(sample_online)
+        .bind(r.max_players)
+        .execute(&db.pool)
+        .await?;
+    }
+
     // insert players in bulk
     if !r.player_sample.is_empty() {
         let mut query_builder = QueryBuilder::new(

@@ -7,6 +7,7 @@ pub mod firewall;
 pub mod net;
 pub mod processing;
 pub mod scanner;
+pub mod scanner_status;
 pub mod strategies;
 pub mod system;
 pub mod terminal_colors;

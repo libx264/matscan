@@ -111,11 +111,14 @@ bind_addr = "127.0.0.1:8080"
 
 Features:
 
-- Server list with pagination and filters by online player count (min/max and quick presets `1+`, `5+`, `20+`, `100+`, …)
-- Text search by description or version
-- Player search: find servers where a player has been seen, and filter servers by player name
-- Server details with favicon, protocol/version info, metadata and a searchable player list
-- Dedicated players tab: search a username and see every server it was seen on
+- English and Russian interface with automatic browser-language detection and a manual language switch
+- Live scanner indicator: shows when scanning is disabled, or the current scanner send rate in `kpps` while enabled
+- Server list with pagination, quick online-player presets, and filters by current, average, and peak online players plus server ports
+- Text search by description or version, and filtering servers by player name
+- Per-server details with favicon, protocol/version info, metadata, average/peak online stats, and a per-server online-player history graph
+- Searchable player list in the server modal
+- Dedicated players tab: lists all known players by default, searches usernames, and shows every server a player was seen on
+- Local-timezone timestamps and relative "last scanned" time on server cards
 
 The interface binds to `127.0.0.1` by default and has no authentication, so don't expose it to the internet without a reverse proxy.
 

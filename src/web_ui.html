@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>matscan — серверы и игроки</title>
+<title data-i18n="page.title">matscan — Minecraft servers and players</title>
 <style>
   :root {
     --bg: #0a0f14;
@@ -379,6 +379,52 @@
     .modal-player-row { grid-template-columns: minmax(0, 1fr) auto; }
     .mp-time { grid-column: 1 / -1; text-align: left; }
   }
+
+  /* Added for scanner status, language switch, extra filters and charts */
+  .scanner-pill {
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel);
+    color: var(--muted); font-size: 12px; font-weight: 650;
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-2); flex: none; }
+  .scanner-pill.enabled { color: var(--accent); border-color: rgba(95,208,104,0.32); background: var(--accent-soft); }
+  .scanner-pill.enabled .status-dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(95,208,104,0.14); }
+  .scanner-pill.enabled.sending .status-dot { animation: status-pulse 1.4s ease-in-out infinite; }
+  .scanner-pill.disabled { color: var(--red); border-color: rgba(255,107,107,0.32); background: var(--red-soft); }
+  .scanner-pill.disabled .status-dot { background: var(--red); }
+  .scanner-pill.unknown { color: var(--muted); }
+  @keyframes status-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  .field.stat-field { width: 132px; }
+  .field.port-field { width: 180px; }
+
+  .chart-card {
+    margin: 14px 0; padding: 13px 14px;
+    background: var(--panel-2); border: 1px solid var(--border-soft); border-radius: 10px;
+  }
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 7px; }
+  .chart-head b { font-size: 13px; }
+  .chart-head .count { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .chart-wrap { width: 100%; overflow: hidden; }
+  .chart-svg { display: block; width: 100%; height: auto; }
+  .chart-grid { stroke: var(--border-soft); stroke-width: 1; }
+  .chart-axis {
+    fill: var(--muted-2); font-size: 10.5px;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .chart-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+  .chart-area { fill: rgba(95, 208, 104, 0.12); }
+  .chart-dot { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
+  .chart-dot-last { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+  .chart-empty { color: var(--muted); font-size: 12.5px; padding: 22px 4px; text-align: center; }
+
+  @media (max-width: 720px) {
+    .scanner-pill { order: 5; width: 100%; justify-content: center; }
+    .field.stat-field { width: calc(50% - 6px); }
+    .field.port-field { width: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -387,34 +433,41 @@
     <div class="logo">M</div>
     <div>
       <h1>matscan</h1>
-      <p>результаты сканирования Minecraft-серверов</p>
+      <p data-i18n="brand.subtitle">Minecraft server scan results</p>
     </div>
   </div>
-  <nav class="tabs" aria-label="Разделы">
-    <button class="tab active" type="button" data-tab="servers">Серверы</button>
-    <button class="tab" type="button" data-tab="players">Игроки</button>
+  <nav class="tabs" aria-label="Sections" data-i18n-aria-label="tabs.aria">
+    <button class="tab active" type="button" data-tab="servers" data-i18n="tabs.servers">Servers</button>
+    <button class="tab" type="button" data-tab="players" data-i18n="tabs.players">Players</button>
   </nav>
   <div class="topbar-spacer"></div>
   <div class="top-actions">
-    <button class="btn ghost small" type="button" id="refreshBtn" title="Обновить данные">⟳ Обновить</button>
+    <div class="scanner-pill unknown" id="scannerStatus" role="status" aria-live="polite">
+      <span class="status-dot"></span>
+      <span id="scannerStatusText" data-i18n="scanner.checking">Checking scanner…</span>
+    </div>
+    <button class="btn ghost small" type="button" id="langToggle" title="Switch to Russian">🌐 RU</button>
+    <button class="btn ghost small" type="button" id="refreshBtn" title="Refresh data" data-i18n-title="actions.refreshTitle">
+      <span aria-hidden="true">⟳</span> <span data-i18n="actions.refresh">Refresh</span>
+    </button>
   </div>
 </div>
 
 <main>
   <section class="view active" id="view-servers">
     <div class="stats-grid" id="statsGrid">
-      <div class="stat-card card"><div class="stat-label">Серверов в базе</div><div class="stat-value">—</div></div>
-      <div class="stat-card card"><div class="stat-label">С игроками онлайн</div><div class="stat-value">—</div></div>
-      <div class="stat-card card"><div class="stat-label">Игроков онлайн</div><div class="stat-value">—</div></div>
-      <div class="stat-card card"><div class="stat-label">Последний скан</div><div class="stat-value small">—</div></div>
+      <div class="stat-card card"><div class="stat-label" data-i18n="stats.totalServers">Servers in database</div><div class="stat-value">—</div></div>
+      <div class="stat-card card"><div class="stat-label" data-i18n="stats.withPlayers">With players online</div><div class="stat-value">—</div></div>
+      <div class="stat-card card"><div class="stat-label" data-i18n="stats.playersOnline">Players online</div><div class="stat-value">—</div></div>
+      <div class="stat-card card"><div class="stat-label" data-i18n="stats.lastScan">Last scan</div><div class="stat-value small">—</div></div>
     </div>
 
     <form class="filters card" id="serverFilters" autocomplete="off">
       <div class="filter-row">
-        <label class="field"><span>Игроков онлайн: от</span><input id="minPlayers" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></label>
-        <label class="field"><span>до</span><input id="maxPlayers" type="number" min="0" step="1" placeholder="∞" inputmode="numeric"></label>
-        <div class="presets" id="playerPresets" aria-label="Быстрый фильтр по игрокам">
-          <button type="button" class="chip active" data-min="0" data-max="">Все</button>
+        <label class="field"><span data-i18n="filters.onlineMin">Players online: from</span><input id="minPlayers" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></label>
+        <label class="field"><span data-i18n="filters.onlineMax">to</span><input id="maxPlayers" type="number" min="0" step="1" placeholder="∞" inputmode="numeric"></label>
+        <div class="presets" id="playerPresets" aria-label="Quick player filters" data-i18n-aria-label="filters.presetsAria">
+          <button type="button" class="chip active" data-min="0" data-max="" data-i18n="filters.presetAll">All</button>
           <button type="button" class="chip" data-min="1" data-max="">1+</button>
           <button type="button" class="chip" data-min="5" data-max="">5+</button>
           <button type="button" class="chip" data-min="20" data-max="">20+</button>
@@ -423,23 +476,30 @@
         </div>
       </div>
       <div class="filter-row">
-        <label class="field grow"><span>Игрок на сервере</span><input id="playerFilter" placeholder="Ник игрока (например, Notch)"></label>
-        <label class="field grow"><span>Поиск по описанию / версии</span><input id="textFilter" placeholder="Название режима, версия..."></label>
-        <label class="field auto"><span>Сортировка</span>
+        <label class="field stat-field"><span data-i18n="filters.avgMin">Avg online: from</span><input id="minAvgOnline" type="number" min="0" step="0.1" placeholder="0" inputmode="decimal"></label>
+        <label class="field stat-field"><span data-i18n="filters.avgMax">Avg online: to</span><input id="maxAvgOnline" type="number" min="0" step="0.1" placeholder="∞" inputmode="decimal"></label>
+        <label class="field stat-field"><span data-i18n="filters.maxMin">Max online: from</span><input id="minMaxOnline" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></label>
+        <label class="field stat-field"><span data-i18n="filters.maxMax">Max online: to</span><input id="maxMaxOnline" type="number" min="0" step="1" placeholder="∞" inputmode="numeric"></label>
+        <label class="field port-field"><span data-i18n="filters.ports">Port(s)</span><input id="portsFilter" placeholder="25565, 25566-25570" data-i18n-placeholder="filters.portsPlaceholder"></label>
+      </div>
+      <div class="filter-row">
+        <label class="field grow"><span data-i18n="filters.player">Player on server</span><input id="playerFilter" placeholder="Player name (e.g. Notch)" data-i18n-placeholder="filters.playerPlaceholder"></label>
+        <label class="field grow"><span data-i18n="filters.search">Description / version search</span><input id="textFilter" placeholder="Mode name, version..." data-i18n-placeholder="filters.searchPlaceholder"></label>
+        <label class="field auto"><span data-i18n="filters.sort">Sort</span>
           <select id="sortSelect">
-            <option value="recent">Недавно просканированные</option>
-            <option value="players">Больше игроков онлайн</option>
+            <option value="recent" data-i18n="filters.sortRecent">Recently scanned</option>
+            <option value="players" data-i18n="filters.sortPlayers">Most players online</option>
           </select>
         </label>
         <div class="filter-actions">
-          <button type="submit" class="btn primary">Найти</button>
-          <button type="button" class="btn ghost" id="resetFilters">Сброс</button>
+          <button type="submit" class="btn primary" data-i18n="filters.searchBtn">Search</button>
+          <button type="button" class="btn ghost" id="resetFilters" data-i18n="filters.resetBtn">Reset</button>
         </div>
       </div>
     </form>
 
     <div class="result-head">
-      <div class="result-summary" id="serversSummary">Загрузка…</div>
+      <div class="result-summary" id="serversSummary" data-i18n="summary.loading">Loading…</div>
       <div class="pager" id="serversPagerTop"></div>
     </div>
     <div class="server-list" id="serversList"></div>
@@ -448,17 +508,17 @@
 
   <section class="view" id="view-players">
     <div class="player-search card">
-      <h2>Поиск игрока</h2>
-      <p>Найдите игрока по нику и посмотрите, на каких серверах он был замечен.</p>
+      <h2 data-i18n="players.title">Player search</h2>
+      <p data-i18n="players.description">Find a player by username or browse all known players and see which servers they were seen on.</p>
       <form class="player-search-row" id="playerSearchForm" autocomplete="off">
-        <input id="playerSearchInput" placeholder="Введите ник игрока..." aria-label="Ник игрока" spellcheck="false">
-        <button class="btn primary" type="submit">Искать</button>
+        <input id="playerSearchInput" placeholder="Enter a player name..." data-i18n-placeholder="players.placeholder" aria-label="Player name" data-i18n-aria-label="players.ariaInput" spellcheck="false">
+        <button class="btn primary" type="submit" data-i18n="players.searchBtn">Search</button>
       </form>
     </div>
     <div class="players-layout">
       <div class="players-results">
         <div class="result-head">
-          <div class="result-summary" id="playersSummary">Введите ник для поиска</div>
+          <div class="result-summary" id="playersSummary" data-i18n="summary.loading">Loading…</div>
           <div class="pager" id="playersPagerTop"></div>
         </div>
         <div class="players-list" id="playersList"></div>
@@ -466,8 +526,8 @@
       </div>
       <div class="player-detail card" id="playerDetail">
         <div class="empty-state">
-          <div class="big">Выберите игрока</div>
-          <div>Здесь появится список серверов, где он был замечен.</div>
+          <div class="big">Select a player</div>
+          <div>Servers where this player was seen will appear here.</div>
         </div>
       </div>
     </div>
@@ -477,7 +537,7 @@
 <div class="modal hidden" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div class="modal-backdrop" data-close></div>
   <div class="modal-panel card">
-    <button class="modal-close" type="button" data-close aria-label="Закрыть">×</button>
+    <button class="modal-close" type="button" data-close aria-label="Close" data-i18n-aria-label="modal.close">×</button>
     <div id="modalContent"></div>
   </div>
 </div>
@@ -489,16 +549,376 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const numberFormat = new Intl.NumberFormat('ru-RU');
+  const LANG_KEY = 'matscan_lang';
+  const LOCALES = { en: 'en-US', ru: 'ru-RU' };
+
+  const translations = {
+    en: {
+      'page.title': 'matscan — Minecraft servers and players',
+      'brand.subtitle': 'Minecraft server scan results',
+      'tabs.aria': 'Sections',
+      'tabs.servers': 'Servers',
+      'tabs.players': 'Players',
+      'actions.refresh': 'Refresh',
+      'actions.refreshTitle': 'Refresh data',
+      'scanner.checking': 'Checking scanner…',
+      'scanner.unavailable': 'Scanner status unavailable',
+      'scanner.disabled': 'Scanner disabled',
+      'scanner.enabled': 'Scanner',
+      'scanner.kppsTitle': 'Current scanner send rate in kpps',
+      'lang.switchToRussian': 'Switch to Russian',
+      'lang.switchToEnglish': 'Switch to English',
+      'stats.totalServers': 'Servers in database',
+      'stats.withPlayers': 'With players online',
+      'stats.playersOnline': 'Players online',
+      'stats.lastScan': 'Last scan',
+      'stats.loadError': 'Failed to load statistics: {error}',
+      'filters.onlineMin': 'Players online: from',
+      'filters.onlineMax': 'to',
+      'filters.presetsAria': 'Quick player filters',
+      'filters.presetAll': 'All',
+      'filters.avgMin': 'Avg online: from',
+      'filters.avgMax': 'Avg online: to',
+      'filters.maxMin': 'Max online: from',
+      'filters.maxMax': 'Max online: to',
+      'filters.ports': 'Port(s)',
+      'filters.portsPlaceholder': '25565, 25566-25570',
+      'filters.player': 'Player on server',
+      'filters.playerPlaceholder': 'Player name (e.g. Notch)',
+      'filters.search': 'Description / version search',
+      'filters.searchPlaceholder': 'Mode name, version...',
+      'filters.sort': 'Sort',
+      'filters.sortRecent': 'Recently scanned',
+      'filters.sortPlayers': 'Most players online',
+      'filters.searchBtn': 'Search',
+      'filters.resetBtn': 'Reset',
+      'summary.loading': 'Loading…',
+      'summary.loadError': 'Failed to load',
+      'summary.serversFound': 'Found {count} servers',
+      'summary.noServers': 'No servers found',
+      'summary.filters': ' · filters: {filters}',
+      'summary.onlineGte': 'online ≥ {value}',
+      'summary.onlineLte': 'online ≤ {value}',
+      'summary.avgGte': 'avg ≥ {value}',
+      'summary.avgLte': 'avg ≤ {value}',
+      'summary.maxGte': 'max ≥ {value}',
+      'summary.maxLte': 'max ≤ {value}',
+      'summary.player': 'player: {value}',
+      'summary.text': 'text: {value}',
+      'summary.ports': 'ports: {value}',
+      'common.loading': 'Loading…',
+      'error.generic': 'Failed to load data: {error}',
+      'error.http': 'Server error: HTTP {status}',
+      'paging.prev': '← Back',
+      'paging.next': 'Next →',
+      'paging.pageInfo': 'Page {page} of {total}',
+      'time.justNow': 'just now',
+      'time.lastScan': 'Last scan: {time}',
+      'servers.loading': 'Loading servers…',
+      'servers.emptyTitle': 'Nothing found',
+      'servers.emptyText': 'Try changing the filters or resetting the search.',
+      'server.versionUnknown': 'version unknown',
+      'server.noDescription': 'No description',
+      'server.badgeOnlineMode': 'online-mode',
+      'server.badgeOfflineMode': 'offline-mode',
+      'server.badgeModded': 'modded',
+      'server.badgePlayersSeen': 'players seen',
+      'server.matchingPlayers': 'Found:',
+      'server.playersOnline': 'online',
+      'server.playersBadgeTitle': 'Players online / capacity',
+      'server.versionTitle': 'Version',
+      'server.knownPlayersTitle': 'Known players in database',
+      'server.knownPlayers': '{count} in database',
+      'players.title': 'Player search',
+      'players.description': 'Find a player by username or browse all known players and see which servers they were seen on.',
+      'players.placeholder': 'Enter a player name...',
+      'players.ariaInput': 'Player name',
+      'players.searchBtn': 'Search',
+      'players.summaryFound': 'Players found: {count} · query “{query}”',
+      'players.summaryNotFound': 'No players found for “{query}”',
+      'players.summaryAll': 'All players: {count}',
+      'players.summaryNoPlayers': 'No players found',
+      'players.loadingList': 'Loading players…',
+      'players.searchingList': 'Searching players…',
+      'players.emptyTitleQuery': 'No players found',
+      'players.emptyTextQuery': 'Try a different name or check the keyboard layout.',
+      'players.emptyTitleNoQuery': 'No players yet',
+      'players.emptyTextNoQuery': 'No players have been recorded yet.',
+      'players.selectPromptTitle': 'Select a player',
+      'players.selectPromptText': 'Servers where this player was seen will appear here.',
+      'players.detailLoading': 'Loading player servers…',
+      'players.detailCount': '{count} server(s)',
+      'players.detailShown': 'Showing the latest {shown} of {total}.',
+      'players.detailNoServersTitle': 'No servers found',
+      'players.detailNoServersText': 'There are no recorded servers for this player yet.',
+      'players.playersWord': 'players',
+      'players.seenOnServer': 'seen: {first} → {last}',
+      'players.nameLabel': 'name: {name}',
+      'players.lastSeen': 'last seen: {time}',
+      'players.serversCount': '{count} servers',
+      'modal.close': 'Close',
+      'modal.loading': 'Loading server information…',
+      'modal.version': 'Version',
+      'modal.onlineMode': 'Online mode',
+      'modal.modded': 'Modded',
+      'modal.secureChat': 'Secure chat',
+      'modal.chatPreview': 'Chat preview',
+      'modal.firstPing': 'First ping',
+      'modal.lastPing': 'Last ping',
+      'modal.playersOnlineAt': 'Players online at',
+      'modal.noPlayersAt': 'No players at',
+      'modal.avgOnline': 'Average online',
+      'modal.maxOnline': 'Max online',
+      'modal.samples': 'Samples',
+      'modal.modinfo': 'Modinfo',
+      'modal.modpack': 'Modpack',
+      'modal.fieldOrder': 'Field order',
+      'modal.yes': 'yes',
+      'modal.no': 'no',
+      'modal.unknown': 'unknown',
+      'modal.players': 'Players',
+      'modal.playersInDb': '{count} player(s) in database',
+      'modal.playersShown': 'showing latest {shown} of {total}',
+      'modal.noPlayersTitle': 'No players yet',
+      'modal.noPlayersText': 'No players have been seen on this server yet.',
+      'modal.playerFilterPlaceholder': 'Filter by name...',
+      'modal.playerLastSeen': 'last seen: {time}',
+      'modal.playerFirstSeen': 'first seen: {time}',
+      'modal.playerModeOnline': 'online-mode',
+      'modal.playerModeOffline': 'offline-mode',
+      'modal.playerModeUnknown': 'mode ?',
+      'modal.playersOnlineSuffix': 'players online',
+      'mode.online': 'online',
+      'mode.offline': 'offline',
+      'chart.title': 'Online players over time',
+      'chart.noHistory': 'No online history recorded yet.',
+      'chart.summary': '{samples} samples · avg {avg} · max {max}',
+      'chart.aria': 'Online players history chart',
+      'chart.pointTitle': 'Online: {online} / {max} · {time}',
+    },
+    ru: {
+      'page.title': 'matscan — серверы и игроки Minecraft',
+      'brand.subtitle': 'результаты сканирования Minecraft-серверов',
+      'tabs.aria': 'Разделы',
+      'tabs.servers': 'Серверы',
+      'tabs.players': 'Игроки',
+      'actions.refresh': 'Обновить',
+      'actions.refreshTitle': 'Обновить данные',
+      'scanner.checking': 'Проверяем сканер…',
+      'scanner.unavailable': 'Статус сканера недоступен',
+      'scanner.disabled': 'Сканер отключён',
+      'scanner.enabled': 'Сканер',
+      'scanner.kppsTitle': 'Текущая скорость отправки пакетов сканером в kpps',
+      'lang.switchToRussian': 'Переключить на русский',
+      'lang.switchToEnglish': 'Переключить на английский',
+      'stats.totalServers': 'Серверов в базе',
+      'stats.withPlayers': 'С игроками онлайн',
+      'stats.playersOnline': 'Игроков онлайн',
+      'stats.lastScan': 'Последний скан',
+      'stats.loadError': 'Не удалось загрузить статистику: {error}',
+      'filters.onlineMin': 'Игроков онлайн: от',
+      'filters.onlineMax': 'до',
+      'filters.presetsAria': 'Быстрый фильтр по игрокам',
+      'filters.presetAll': 'Все',
+      'filters.avgMin': 'Средний онлайн: от',
+      'filters.avgMax': 'Средний онлайн: до',
+      'filters.maxMin': 'Макс. онлайн: от',
+      'filters.maxMax': 'Макс. онлайн: до',
+      'filters.ports': 'Порты',
+      'filters.portsPlaceholder': '25565, 25566-25570',
+      'filters.player': 'Игрок на сервере',
+      'filters.playerPlaceholder': 'Ник игрока (например, Notch)',
+      'filters.search': 'Поиск по описанию / версии',
+      'filters.searchPlaceholder': 'Название режима, версия...',
+      'filters.sort': 'Сортировка',
+      'filters.sortRecent': 'Недавно просканированные',
+      'filters.sortPlayers': 'Больше игроков онлайн',
+      'filters.searchBtn': 'Найти',
+      'filters.resetBtn': 'Сброс',
+      'summary.loading': 'Загрузка…',
+      'summary.loadError': 'Ошибка загрузки',
+      'summary.serversFound': 'Найдено серверов: {count}',
+      'summary.noServers': 'Серверов не найдено',
+      'summary.filters': ' · фильтры: {filters}',
+      'summary.onlineGte': 'онлайн ≥ {value}',
+      'summary.onlineLte': 'онлайн ≤ {value}',
+      'summary.avgGte': 'средний ≥ {value}',
+      'summary.avgLte': 'средний ≤ {value}',
+      'summary.maxGte': 'макс. ≥ {value}',
+      'summary.maxLte': 'макс. ≤ {value}',
+      'summary.player': 'игрок: {value}',
+      'summary.text': 'текст: {value}',
+      'summary.ports': 'порты: {value}',
+      'common.loading': 'Загрузка…',
+      'error.generic': 'Не удалось загрузить данные: {error}',
+      'error.http': 'Ошибка сервера: HTTP {status}',
+      'paging.prev': '← Назад',
+      'paging.next': 'Вперёд →',
+      'paging.pageInfo': 'Страница {page} из {total}',
+      'time.justNow': 'только что',
+      'time.lastScan': 'Последнее сканирование: {time}',
+      'servers.loading': 'Загружаем серверы…',
+      'servers.emptyTitle': 'Ничего не найдено',
+      'servers.emptyText': 'Попробуйте изменить фильтры или сбросить поиск.',
+      'server.versionUnknown': 'версия неизвестна',
+      'server.noDescription': 'Без описания',
+      'server.badgeOnlineMode': 'online-mode',
+      'server.badgeOfflineMode': 'offline-mode',
+      'server.badgeModded': 'modded',
+      'server.badgePlayersSeen': 'игроки замечены',
+      'server.matchingPlayers': 'Найдены:',
+      'server.playersOnline': 'онлайн',
+      'server.playersBadgeTitle': 'Игроков онлайн / максимум',
+      'server.versionTitle': 'Версия',
+      'server.knownPlayersTitle': 'Известные игроки в базе',
+      'server.knownPlayers': '{count} в базе',
+      'players.title': 'Поиск игрока',
+      'players.description': 'Найдите игрока по нику или просмотрите всех известных игроков и серверы, где они были замечены.',
+      'players.placeholder': 'Введите ник игрока...',
+      'players.ariaInput': 'Ник игрока',
+      'players.searchBtn': 'Искать',
+      'players.summaryFound': 'Найдено игроков: {count} · запрос «{query}»',
+      'players.summaryNotFound': 'По запросу «{query}» игроков не найдено',
+      'players.summaryAll': 'Все игроки: {count}',
+      'players.summaryNoPlayers': 'Игроки не найдены',
+      'players.loadingList': 'Загружаем игроков…',
+      'players.searchingList': 'Ищем игроков…',
+      'players.emptyTitleQuery': 'Игроки не найдены',
+      'players.emptyTextQuery': 'Попробуйте изменить ник или проверить раскладку.',
+      'players.emptyTitleNoQuery': 'Игроков пока нет',
+      'players.emptyTextNoQuery': 'В базе пока нет записей об игроках.',
+      'players.selectPromptTitle': 'Выберите игрока',
+      'players.selectPromptText': 'Здесь появится список серверов, где он был замечен.',
+      'players.detailLoading': 'Загружаем серверы игрока…',
+      'players.detailCount': '{count} сервер(ов)',
+      'players.detailShown': 'Показаны последние {shown} из {total}.',
+      'players.detailNoServersTitle': 'Серверы не найдены',
+      'players.detailNoServersText': 'Для этого игрока пока нет записей о серверах.',
+      'players.playersWord': 'игроков',
+      'players.seenOnServer': 'на сервере: {first} → {last}',
+      'players.nameLabel': 'имя: {name}',
+      'players.lastSeen': 'последний раз: {time}',
+      'players.serversCount': '{count} серв.',
+      'modal.close': 'Закрыть',
+      'modal.loading': 'Загружаем информацию о сервере…',
+      'modal.version': 'Версия',
+      'modal.onlineMode': 'Online mode',
+      'modal.modded': 'Modded',
+      'modal.secureChat': 'Secure chat',
+      'modal.chatPreview': 'Chat preview',
+      'modal.firstPing': 'Первый пинг',
+      'modal.lastPing': 'Последний пинг',
+      'modal.playersOnlineAt': 'Игроки онлайн',
+      'modal.noPlayersAt': 'Без игроков',
+      'modal.avgOnline': 'Средний онлайн',
+      'modal.maxOnline': 'Максимальный онлайн',
+      'modal.samples': 'Замеров',
+      'modal.modinfo': 'Modinfo',
+      'modal.modpack': 'Модпак',
+      'modal.fieldOrder': 'Порядок полей',
+      'modal.yes': 'да',
+      'modal.no': 'нет',
+      'modal.unknown': 'неизвестно',
+      'modal.players': 'Игроки',
+      'modal.playersInDb': '{count} игрок(ов) в базе',
+      'modal.playersShown': 'показаны последние {shown} из {total}',
+      'modal.noPlayersTitle': 'Игроков пока нет',
+      'modal.noPlayersText': 'Игроки этого сервера ещё не были замечены в базе.',
+      'modal.playerFilterPlaceholder': 'Фильтр по нику...',
+      'modal.playerLastSeen': 'был(а): {time}',
+      'modal.playerFirstSeen': 'впервые: {time}',
+      'modal.playerModeOnline': 'online-mode',
+      'modal.playerModeOffline': 'offline-mode',
+      'modal.playerModeUnknown': 'режим ?',
+      'modal.playersOnlineSuffix': 'игроков онлайн',
+      'mode.online': 'online',
+      'mode.offline': 'offline',
+      'chart.title': 'Онлайн игроков во времени',
+      'chart.noHistory': 'История онлайна пока не записана.',
+      'chart.summary': '{samples} замеров · средний {avg} · макс. {max}',
+      'chart.aria': 'График онлайна игроков',
+      'chart.pointTitle': 'Онлайн: {online} / {max} · {time}',
+    },
+  };
+  function detectLanguage() {
+    try {
+      const saved = localStorage.getItem(LANG_KEY);
+      if (saved === 'en' || saved === 'ru') return saved;
+    } catch (_) { /* ignore storage errors */ }
+    const preferred = Array.isArray(navigator.languages) && navigator.languages.length
+      ? navigator.languages
+      : [navigator.language || 'en'];
+    for (const value of preferred) {
+      const lang = String(value || '').toLowerCase();
+      if (lang.startsWith('ru')) return 'ru';
+      if (lang.startsWith('en')) return 'en';
+    }
+    return 'en';
+  }
+
+  let currentLang = detectLanguage();
+  const localFormatterCache = {};
+  const shortFormatterCache = {};
+  const relativeFormatterCache = {};
+  const numberFormatterCache = {};
+  const decimalFormatterCache = {};
+
+  function localeTag() {
+    return LOCALES[currentLang] || 'en-US';
+  }
+
+  function t(key, vars) {
+    const table = translations[currentLang] || translations.en;
+    let text = Object.prototype.hasOwnProperty.call(table, key)
+      ? table[key]
+      : (translations.en[key] ?? key);
+    if (vars) {
+      for (const [name, value] of Object.entries(vars)) {
+        text = text.split('{' + name + '}').join(String(value));
+      }
+    }
+    return text;
+  }
 
   function fmt(value) {
-    if (value === null || value === undefined) return '—';
-    return numberFormat.format(value);
+    if (value === null || value === undefined || value === '') return '—';
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '—';
+    if (!numberFormatterCache[currentLang]) {
+      numberFormatterCache[currentLang] = new Intl.NumberFormat(localeTag());
+    }
+    return numberFormatterCache[currentLang].format(number);
+  }
+
+  function fmtDecimal(value, digits = 2) {
+    if (value === null || value === undefined || value === '') return '—';
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '—';
+    const key = currentLang + ':' + digits;
+    if (!decimalFormatterCache[key]) {
+      decimalFormatterCache[key] = new Intl.NumberFormat(localeTag(), {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: digits,
+      });
+    }
+    return decimalFormatterCache[key].format(number);
+  }
+
+  function formatKpps(value) {
+    const number = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
+    const key = currentLang + ':kpps';
+    if (!decimalFormatterCache[key]) {
+      decimalFormatterCache[key] = new Intl.NumberFormat(localeTag(), {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      });
+    }
+    return decimalFormatterCache[key].format(number);
   }
 
   function esc(value) {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[ch]));
   }
 
@@ -530,21 +950,23 @@
     }
     const response = await fetch(url, { headers: { 'Accept': 'application/json' } });
     let data = null;
-    try { data = await response.json(); } catch (_) { /* ignore */ }
+    try { data = await response.json(); } catch (_) { /* ignore parse errors */ }
     if (!response.ok) {
-      throw new Error((data && data.error) || ('Ошибка сервера: HTTP ' + response.status));
+      throw new Error((data && data.error) || t('error.http', { status: response.status }));
     }
     return data;
   }
 
   function loadingHtml(text) {
-    return `<div class="loading-state"><div class="big">${esc(text || 'Загрузка…')}</div></div>`;
+    return `<div class="loading-state"><div class="big">${esc(text || t('common.loading'))}</div></div>`;
   }
+
   function emptyHtml(title, text) {
     return `<div class="empty-state"><div class="big">${esc(title)}</div><div>${esc(text || '')}</div></div>`;
   }
+
   function errorHtml(message) {
-    return `<div class="error-state">Не удалось загрузить данные: ${esc(message)}</div>`;
+    return `<div class="error-state">${esc(t('error.generic', { error: message }))}</div>`;
   }
 
   function renderPager(el, page, totalPages, onChange) {
@@ -556,9 +978,9 @@
     const prevDisabled = page <= 1 ? 'disabled' : '';
     const nextDisabled = page >= totalPages ? 'disabled' : '';
     el.innerHTML = `
-      <button class="btn ghost small" type="button" data-page="${page - 1}" ${prevDisabled}>← Назад</button>
-      <span class="page-info">Страница ${fmt(page)} из ${fmt(totalPages)}</span>
-      <button class="btn ghost small" type="button" data-page="${page + 1}" ${nextDisabled}>Вперёд →</button>
+      <button class="btn ghost small" type="button" data-page="${page - 1}" ${prevDisabled}>${esc(t('paging.prev'))}</button>
+      <span class="page-info">${esc(t('paging.pageInfo', { page: fmt(page), total: fmt(totalPages) }))}</span>
+      <button class="btn ghost small" type="button" data-page="${page + 1}" ${nextDisabled}>${esc(t('paging.next'))}</button>
     `;
     el.querySelectorAll('button[data-page]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -567,6 +989,155 @@
       });
     });
   }
+
+  function parseTimestamp(value) {
+    if (!value) return null;
+    const text = String(value).trim();
+    if (!text) return null;
+    let normalized = text;
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(normalized)) {
+      normalized = normalized.replace(' ', 'T') + 'Z';
+    }
+    const date = new Date(normalized);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function formatLocal(value) {
+    if (!value) return '—';
+    const date = parseTimestamp(value);
+    if (!date) return String(value);
+    if (!localFormatterCache[currentLang]) {
+      localFormatterCache[currentLang] = new Intl.DateTimeFormat(localeTag(), {
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false,
+      });
+    }
+    return localFormatterCache[currentLang].format(date);
+  }
+
+  function formatShortLocal(date) {
+    if (!shortFormatterCache[currentLang]) {
+      shortFormatterCache[currentLang] = new Intl.DateTimeFormat(localeTag(), {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        hour12: false,
+      });
+    }
+    return shortFormatterCache[currentLang].format(date);
+  }
+
+  function relativeFormatter() {
+    if (!relativeFormatterCache[currentLang]) {
+      relativeFormatterCache[currentLang] = new Intl.RelativeTimeFormat(localeTag(), { numeric: 'always' });
+    }
+    return relativeFormatterCache[currentLang];
+  }
+
+  function formatRelative(value) {
+    const date = parseTimestamp(value);
+    if (!date) return '—';
+    const diffMs = date.getTime() - Date.now();
+    if (Math.abs(diffMs) < 10_000) return t('time.justNow');
+    const rtf = relativeFormatter();
+    const seconds = Math.round(diffMs / 1000);
+    if (Math.abs(seconds) < 60) return rtf.format(seconds, 'second');
+    const minutes = Math.round(diffMs / 60_000);
+    if (Math.abs(minutes) < 60) return rtf.format(minutes, 'minute');
+    const hours = Math.round(diffMs / 3_600_000);
+    if (Math.abs(hours) < 24) return rtf.format(hours, 'hour');
+    const days = Math.round(diffMs / 86_400_000);
+    if (Math.abs(days) < 30) return rtf.format(days, 'day');
+    const months = Math.round(diffMs / 2_629_800_000);
+    if (Math.abs(months) < 12) return rtf.format(months, 'month');
+    return rtf.format(Math.round(diffMs / 31_557_600_000), 'year');
+  }
+
+  let lastStats = null;
+  let lastStatsError = null;
+  let lastServersData = null;
+  let lastServersError = null;
+  let lastPlayersData = null;
+  let lastPlayersError = null;
+  let lastPlayerDetailData = null;
+  let lastPlayerDetailError = null;
+  let lastModalData = null;
+  let lastScannerStatus = null;
+  let scannerStatusBusy = false;
+
+  function updateRelativeTimes() {
+    document.querySelectorAll('.rel-time').forEach((el) => {
+      el.textContent = formatRelative(el.dataset.time);
+    });
+  }
+  function renderScannerStatus(status) {
+    const pill = $('scannerStatus');
+    const label = $('scannerStatusText');
+    if (!status || status.error) {
+      pill.className = 'scanner-pill unknown';
+      label.textContent = t('scanner.unavailable');
+      pill.title = '';
+      return;
+    }
+    if (status.enabled) {
+      const kpps = Number(status.kpps) || 0;
+      pill.className = 'scanner-pill enabled' + (kpps > 0.005 ? ' sending' : '');
+      label.textContent = `${t('scanner.enabled')} · ${formatKpps(kpps)} kpps`;
+      pill.title = t('scanner.kppsTitle');
+    } else {
+      pill.className = 'scanner-pill disabled';
+      label.textContent = t('scanner.disabled');
+      pill.title = label.textContent;
+    }
+  }
+
+  async function loadScannerStatus() {
+    if (scannerStatusBusy) return;
+    scannerStatusBusy = true;
+    try {
+      const status = await api('/api/scanner/status');
+      lastScannerStatus = status;
+      renderScannerStatus(status);
+    } catch (_) {
+      lastScannerStatus = { error: true };
+      renderScannerStatus(lastScannerStatus);
+    } finally {
+      scannerStatusBusy = false;
+    }
+  }
+
+  function updateLangButton() {
+    const button = $('langToggle');
+    const next = currentLang === 'en' ? 'ru' : 'en';
+    button.textContent = `🌐 ${next.toUpperCase()}`;
+    const title = next === 'ru' ? t('lang.switchToRussian') : t('lang.switchToEnglish');
+    button.title = title;
+    button.setAttribute('aria-label', title);
+  }
+
+  function applyLanguage() {
+    document.documentElement.lang = currentLang;
+    document.title = t('page.title');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = t(el.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      el.placeholder = t(el.dataset.i18nPlaceholder);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      el.title = t(el.dataset.i18nTitle);
+    });
+    document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
+      el.setAttribute('aria-label', t(el.dataset.i18nAriaLabel));
+    });
+    updateLangButton();
+    rerenderLocalizedDynamic();
+  }
+
+  $('langToggle').addEventListener('click', () => {
+    currentLang = currentLang === 'en' ? 'ru' : 'en';
+    try { localStorage.setItem(LANG_KEY, currentLang); } catch (_) { /* ignore storage errors */ }
+    applyLanguage();
+  });
 
   // ---------- Tabs ----------
   function switchTab(name) {
@@ -580,35 +1151,45 @@
       setTimeout(() => $('playerSearchInput').focus(), 30);
     }
   }
+
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.addEventListener('click', () => switchTab(tab.dataset.tab));
   });
 
   // ---------- Stats ----------
-  async function loadStats() {
+  function renderStats(stats) {
+    lastStats = stats;
+    lastStatsError = null;
     const grid = $('statsGrid');
+    const lastScan = stats.last_scan ? formatLocal(stats.last_scan) : '—';
+    grid.innerHTML = `
+      <div class="stat-card card">
+        <div class="stat-label">${esc(t('stats.totalServers'))}</div>
+        <div class="stat-value">${fmt(stats.total_servers)}</div>
+      </div>
+      <div class="stat-card card accent">
+        <div class="stat-label">${esc(t('stats.withPlayers'))}</div>
+        <div class="stat-value">${fmt(stats.servers_with_players)}</div>
+      </div>
+      <div class="stat-card card blue">
+        <div class="stat-label">${esc(t('stats.playersOnline'))}</div>
+        <div class="stat-value">${fmt(stats.players_online)}</div>
+      </div>
+      <div class="stat-card card">
+        <div class="stat-label">${esc(t('stats.lastScan'))}</div>
+        <div class="stat-value small" title="${esc(lastScan)}">${esc(lastScan)}</div>
+      </div>
+    `;
+  }
+
+  async function loadStats() {
     try {
       const stats = await api('/api/stats');
-      grid.innerHTML = `
-        <div class="stat-card card">
-          <div class="stat-label">Серверов в базе</div>
-          <div class="stat-value">${fmt(stats.total_servers)}</div>
-        </div>
-        <div class="stat-card card accent">
-          <div class="stat-label">С игроками онлайн</div>
-          <div class="stat-value">${fmt(stats.servers_with_players)}</div>
-        </div>
-        <div class="stat-card card blue">
-          <div class="stat-label">Игроков онлайн</div>
-          <div class="stat-value">${fmt(stats.players_online)}</div>
-        </div>
-        <div class="stat-card card">
-          <div class="stat-label">Последний скан</div>
-          <div class="stat-value small">${stats.last_scan ? esc(stats.last_scan) : '—'}</div>
-        </div>
-      `;
+      renderStats(stats);
     } catch (err) {
-      grid.innerHTML = `<div class="error-state" style="grid-column:1/-1">Не удалось загрузить статистику: ${esc(err.message)}</div>`;
+      lastStats = null;
+      lastStatsError = err.message;
+      $('statsGrid').innerHTML = `<div class="error-state" style="grid-column:1/-1">${esc(t('stats.loadError', { error: err.message }))}</div>`;
     }
   }
 
@@ -618,6 +1199,11 @@
     perPage: 24,
     minPlayers: '',
     maxPlayers: '',
+    minAvgOnline: '',
+    maxAvgOnline: '',
+    minMaxOnline: '',
+    maxMaxOnline: '',
+    ports: '',
     player: '',
     q: '',
     sort: 'recent',
@@ -626,10 +1212,20 @@
     seq: 0,
   };
 
+  const SERVER_FILTER_INPUT_IDS = [
+    'minPlayers', 'maxPlayers', 'minAvgOnline', 'maxAvgOnline',
+    'minMaxOnline', 'maxMaxOnline', 'portsFilter', 'playerFilter', 'textFilter',
+  ];
+
   function readServerInputs() {
     return {
       minPlayers: $('minPlayers').value.trim(),
       maxPlayers: $('maxPlayers').value.trim(),
+      minAvgOnline: $('minAvgOnline').value.trim(),
+      maxAvgOnline: $('maxAvgOnline').value.trim(),
+      minMaxOnline: $('minMaxOnline').value.trim(),
+      maxMaxOnline: $('maxMaxOnline').value.trim(),
+      ports: $('portsFilter').value.trim(),
       player: $('playerFilter').value.trim(),
       q: $('textFilter').value.trim(),
       sort: $('sortSelect').value || 'recent',
@@ -652,62 +1248,82 @@
     loadServers(1);
   }
 
+  function relativeTimeHtml(value) {
+    const absolute = formatLocal(value);
+    return `<span class="rel-time" data-time="${esc(value || '')}" title="${esc(t('time.lastScan', { time: absolute }))}">${esc(formatRelative(value))}</span>`;
+  }
+
   function serverCardHtml(server) {
     const online = server.online_players ?? 0;
     const max = server.max_players;
     const hasPlayers = online > 0;
     const version = server.version_name
       ? server.version_name + (server.version_protocol ? ` (${server.version_protocol})` : '')
-      : 'версия неизвестна';
+      : t('server.versionUnknown');
     const badges = [];
-    if (server.is_online_mode === true) badges.push('<span class="badge green">online-mode</span>');
-    if (server.is_online_mode === false) badges.push('<span class="badge amber">offline-mode</span>');
-    if (server.is_modded === true) badges.push('<span class="badge purple">modded</span>');
-    if (server.last_time_player_online) badges.push('<span class="badge blue">игроки замечены</span>');
-    const matching = (server.matching_players && server.matching_players.length)
-      ? `<div class="matching-players">Найдены: ${server.matching_players.map((p) => `<span class="player-chip">${esc(p)}</span>`).join('')}</div>`
+    if (server.is_online_mode === true) badges.push(`<span class="badge green">${esc(t('server.badgeOnlineMode'))}</span>`);
+    if (server.is_online_mode === false) badges.push(`<span class="badge amber">${esc(t('server.badgeOfflineMode'))}</span>`);
+    if (server.is_modded === true) badges.push(`<span class="badge purple">${esc(t('server.badgeModded'))}</span>`);
+    if (server.last_time_player_online) badges.push(`<span class="badge blue">${esc(t('server.badgePlayersSeen'))}</span>`);
+    const matching = server.matching_players && server.matching_players.length
+      ? `<div class="matching-players">${esc(t('server.matchingPlayers'))} ${server.matching_players.map((p) => `<span class="player-chip">${esc(p)}</span>`).join('')}</div>`
       : '';
     const desc = server.description
       ? `<div class="server-desc">${esc(server.description)}</div>`
-      : '<div class="server-desc"><span class="muted">Без описания</span></div>';
+      : `<div class="server-desc"><span class="muted">${esc(t('server.noDescription'))}</span></div>`;
     return `
       <article class="server-card card" tabindex="0" role="button"
                data-ip="${esc(server.ip)}" data-port="${server.port}"
                aria-label="${esc(server.ip)}:${server.port}">
         <div class="server-card-top">
           <div class="server-address"><span class="ip">${esc(server.ip)}</span><span class="port">:${server.port}</span></div>
-          <div class="players-badge ${hasPlayers ? 'has-players' : ''}" title="Игроков онлайн / максимум">
-            <b>${fmt(online)}</b><span>/ ${max === null || max === undefined ? '?' : fmt(max)}</span><small>онлайн</small>
+          <div class="players-badge ${hasPlayers ? 'has-players' : ''}" title="${esc(t('server.playersBadgeTitle'))}">
+            <b>${fmt(online)}</b><span>/ ${max === null || max === undefined ? '?' : fmt(max)}</span><small>${esc(t('server.playersOnline'))}</small>
           </div>
         </div>
         ${desc}
         ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
         ${matching}
         <div class="server-meta">
-          <span title="Версия">⚙ ${esc(version)}</span>
-          <span title="Последний пинг">🕒 ${esc(server.last_pinged)}</span>
-          <span title="Известные игроки в базе">👤 ${fmt(server.known_players)} в базе</span>
+          <span title="${esc(t('server.versionTitle'))}">⚙ ${esc(version)}</span>
+          <span>🕒 ${relativeTimeHtml(server.last_pinged)}</span>
+          <span title="${esc(t('server.knownPlayersTitle'))}">👤 ${esc(t('server.knownPlayers', { count: fmt(server.known_players) }))}</span>
         </div>
       </article>`;
   }
 
   function renderServers(data) {
+    lastServersData = data;
+    lastServersError = null;
     const list = $('serversList');
     const summary = $('serversSummary');
     const activeFilters = [];
     const minVal = $('minPlayers').value.trim();
     const maxVal = $('maxPlayers').value.trim();
-    if (minVal !== '' && Number(minVal) > 0) activeFilters.push(`игроков ≥ ${minVal}`);
-    if (maxVal !== '') activeFilters.push(`игроков ≤ ${maxVal}`);
-    if ($('playerFilter').value.trim()) activeFilters.push(`игрок: ${$('playerFilter').value.trim()}`);
-    if ($('textFilter').value.trim()) activeFilters.push(`текст: ${$('textFilter').value.trim()}`);
-    const filterText = activeFilters.length ? ` · фильтры: ${activeFilters.map(esc).join(', ')}` : '';
+    const minAvg = $('minAvgOnline').value.trim();
+    const maxAvg = $('maxAvgOnline').value.trim();
+    const minMax = $('minMaxOnline').value.trim();
+    const maxMax = $('maxMaxOnline').value.trim();
+    const ports = $('portsFilter').value.trim();
+    if (minVal !== '' && Number(minVal) > 0) activeFilters.push(t('summary.onlineGte', { value: minVal }));
+    if (maxVal !== '') activeFilters.push(t('summary.onlineLte', { value: maxVal }));
+    if (minAvg !== '') activeFilters.push(t('summary.avgGte', { value: minAvg }));
+    if (maxAvg !== '') activeFilters.push(t('summary.avgLte', { value: maxAvg }));
+    if (minMax !== '') activeFilters.push(t('summary.maxGte', { value: minMax }));
+    if (maxMax !== '') activeFilters.push(t('summary.maxLte', { value: maxMax }));
+    if (ports !== '') activeFilters.push(t('summary.ports', { value: ports }));
+    if ($('playerFilter').value.trim()) activeFilters.push(t('summary.player', { value: $('playerFilter').value.trim() }));
+    if ($('textFilter').value.trim()) activeFilters.push(t('summary.text', { value: $('textFilter').value.trim() }));
+    const filterText = activeFilters.length
+      ? t('summary.filters', { filters: activeFilters.map(esc).join(', ') })
+      : '';
+    const countHtml = `<b>${fmt(data.total)}</b>`;
     summary.innerHTML = data.total > 0
-      ? `Найдено <b>${fmt(data.total)}</b> серверов${filterText}`
-      : `Серверов не найдено${filterText}`;
+      ? t('summary.serversFound', { count: countHtml }) + filterText
+      : t('summary.noServers') + filterText;
 
     if (!data.servers.length) {
-      list.innerHTML = emptyHtml('Ничего не найдено', 'Попробуйте изменить фильтры или сбросить поиск.');
+      list.innerHTML = emptyHtml(t('servers.emptyTitle'), t('servers.emptyText'));
     } else {
       list.innerHTML = data.servers.map(serverCardHtml).join('');
       list.querySelectorAll('.server-card').forEach((card) => {
@@ -730,14 +1346,19 @@
     state.page = Math.max(1, Number(page) || 1);
     const seq = ++state.seq;
     const list = $('serversList');
-    list.innerHTML = loadingHtml('Загружаем серверы…');
-    $('serversSummary').textContent = 'Загрузка…';
+    list.innerHTML = loadingHtml(t('servers.loading'));
+    $('serversSummary').textContent = t('summary.loading');
     try {
       const data = await api('/api/servers', {
         page: state.page,
         per_page: state.perPage,
         min_players: state.minPlayers,
         max_players: state.maxPlayers,
+        min_avg_online: state.minAvgOnline,
+        max_avg_online: state.maxAvgOnline,
+        min_max_online: state.minMaxOnline,
+        max_max_online: state.maxMaxOnline,
+        ports: state.ports,
         player: state.player,
         q: state.q,
         sort: state.sort,
@@ -752,13 +1373,14 @@
       renderServers(data);
     } catch (err) {
       if (seq !== state.seq) return;
+      lastServersData = null;
+      lastServersError = err.message;
       list.innerHTML = errorHtml(err.message);
-      $('serversSummary').textContent = 'Ошибка загрузки';
+      $('serversSummary').textContent = t('summary.loadError');
       $('serversPager').innerHTML = '';
       $('serversPagerTop').innerHTML = '';
     }
   }
-
   $('serverFilters').addEventListener('submit', (event) => {
     event.preventDefault();
     applyServerFilters();
@@ -773,21 +1395,16 @@
   });
 
   const debouncedApply = debounce(applyServerFilters, 380);
-  ['minPlayers', 'maxPlayers', 'playerFilter', 'textFilter'].forEach((id) => {
+  SERVER_FILTER_INPUT_IDS.forEach((id) => {
     $(id).addEventListener('input', () => {
       syncPresetChips();
       debouncedApply();
     });
   });
   $('sortSelect').addEventListener('change', applyServerFilters);
-  $('minPlayers').addEventListener('input', syncPresetChips);
-  $('maxPlayers').addEventListener('input', syncPresetChips);
 
   $('resetFilters').addEventListener('click', () => {
-    $('minPlayers').value = '';
-    $('maxPlayers').value = '';
-    $('playerFilter').value = '';
-    $('textFilter').value = '';
+    SERVER_FILTER_INPUT_IDS.forEach((id) => { $(id).value = ''; });
     $('sortSelect').value = 'recent';
     applyServerFilters();
   });
@@ -812,27 +1429,31 @@
         <span class="player-avatar">${esc(initial)}</span>
         <span class="player-main">
           <b>${esc(player.username)}</b>
-          <small>последний раз: ${esc(player.last_seen)}</small>
+          <small>${esc(t('players.lastSeen', { time: formatLocal(player.last_seen) }))}</small>
         </span>
-        <span class="player-servers">${fmt(player.servers)} серв.</span>
+        <span class="player-servers">${esc(t('players.serversCount', { count: fmt(player.servers) }))}</span>
       </button>`;
   }
 
   function renderPlayers(data) {
+    lastPlayersData = data;
+    lastPlayersError = null;
     const list = $('playersList');
     const summary = $('playersSummary');
-    if (!playersState.q) {
-      summary.textContent = 'Введите ник для поиска';
-      list.innerHTML = emptyHtml('Поиск игрока', 'Введите ник или его часть и нажмите «Искать».');
-      renderPager($('playersPager'), 0, 0, () => {});
-      renderPager($('playersPagerTop'), 0, 0, () => {});
-      return;
+    const query = playersState.q.trim();
+    if (query) {
+      summary.innerHTML = data.total > 0
+        ? t('players.summaryFound', { count: `<b>${fmt(data.total)}</b>`, query: esc(query) })
+        : t('players.summaryNotFound', { query: esc(query) });
+    } else {
+      summary.innerHTML = data.total > 0
+        ? t('players.summaryAll', { count: `<b>${fmt(data.total)}</b>` })
+        : t('players.summaryNoPlayers');
     }
-    summary.innerHTML = data.total > 0
-      ? `Найдено игроков: <b>${fmt(data.total)}</b> · запрос «${esc(playersState.q)}»`
-      : `По запросу «${esc(playersState.q)}» игроков не найдено`;
     if (!data.players.length) {
-      list.innerHTML = emptyHtml('Игроки не найдены', 'Попробуйте изменить ник или проверить раскладку.');
+      list.innerHTML = query
+        ? emptyHtml(t('players.emptyTitleQuery'), t('players.emptyTextQuery'))
+        : emptyHtml(t('players.emptyTitleNoQuery'), t('players.emptyTextNoQuery'));
     } else {
       list.innerHTML = data.players.map(playerRowHtml).join('');
       list.querySelectorAll('.player-row').forEach((row) => {
@@ -848,13 +1469,8 @@
     const query = state.q.trim();
     state.page = Math.max(1, Number(page) || 1);
     const seq = ++state.seq;
-    if (!query) {
-      state.q = '';
-      renderPlayers({ players: [], total: 0, page: 1, per_page: 24, total_pages: 0 });
-      return;
-    }
-    $('playersList').innerHTML = loadingHtml('Ищем игроков…');
-    $('playersSummary').textContent = 'Загрузка…';
+    $('playersList').innerHTML = loadingHtml(query ? t('players.searchingList') : t('players.loadingList'));
+    $('playersSummary').textContent = t('summary.loading');
     try {
       const data = await api('/api/players', {
         q: query,
@@ -871,18 +1487,26 @@
       renderPlayers(data);
     } catch (err) {
       if (seq !== state.seq) return;
+      lastPlayersData = null;
+      lastPlayersError = err.message;
       $('playersList').innerHTML = errorHtml(err.message);
-      $('playersSummary').textContent = 'Ошибка загрузки';
+      $('playersSummary').textContent = t('summary.loadError');
       renderPager($('playersPager'), 0, 0, () => {});
       renderPager($('playersPagerTop'), 0, 0, () => {});
     }
+  }
+
+  function resetPlayerDetail() {
+    lastPlayerDetailData = null;
+    lastPlayerDetailError = null;
+    $('playerDetail').innerHTML = emptyHtml(t('players.selectPromptTitle'), t('players.selectPromptText'));
   }
 
   $('playerSearchForm').addEventListener('submit', (event) => {
     event.preventDefault();
     playersState.q = $('playerSearchInput').value.trim();
     playersState.selected = null;
-    $('playerDetail').innerHTML = emptyHtml('Выберите игрока', 'Здесь появится список серверов, где он был замечен.');
+    resetPlayerDetail();
     loadPlayers(1);
   });
 
@@ -894,21 +1518,26 @@
     });
     const detail = $('playerDetail');
     const seq = ++state.detailSeq;
-    detail.innerHTML = loadingHtml('Загружаем серверы игрока…');
+    detail.innerHTML = loadingHtml(t('players.detailLoading'));
     try {
       const data = await api('/api/players/' + encodeURIComponent(username));
       if (seq !== state.detailSeq) return;
+      lastPlayerDetailError = null;
       renderPlayerDetail(data);
     } catch (err) {
       if (seq !== state.detailSeq) return;
+      lastPlayerDetailData = null;
+      lastPlayerDetailError = err.message;
       detail.innerHTML = errorHtml(err.message);
     }
   }
 
   function renderPlayerDetail(data) {
+    lastPlayerDetailData = data;
+    lastPlayerDetailError = null;
     const detail = $('playerDetail');
     if (!data.servers.length) {
-      detail.innerHTML = emptyHtml('Серверы не найдены', 'Для этого игрока пока нет записей о серверах.');
+      detail.innerHTML = emptyHtml(t('players.detailNoServersTitle'), t('players.detailNoServersText'));
       return;
     }
     const truncated = data.total > data.servers.length;
@@ -916,21 +1545,21 @@
       const online = server.online_players ?? 0;
       const max = server.max_players;
       const modeBadge = server.online_mode === true
-        ? '<span class="badge green">online</span>'
+        ? `<span class="badge green">${esc(t('mode.online'))}</span>`
         : server.online_mode === false
-        ? '<span class="badge amber">offline</span>'
+        ? `<span class="badge amber">${esc(t('mode.offline'))}</span>`
         : '';
       return `
         <button class="player-server-row" type="button" data-ip="${esc(server.ip)}" data-port="${server.port}">
           <div class="ps-top">
             <span class="ps-address">${esc(server.ip)}:${server.port}</span>
-            <span class="ps-players"><b>${fmt(online)}</b> / ${max === null || max === undefined ? '?' : fmt(max)} игроков</span>
+            <span class="ps-players"><b>${fmt(online)}</b> / ${max === null || max === undefined ? '?' : fmt(max)} ${esc(t('players.playersWord'))}</span>
           </div>
-          <div class="ps-desc">${esc(server.description) || 'Без описания'}</div>
+          <div class="ps-desc">${esc(server.description) || esc(t('server.noDescription'))}</div>
           <div class="ps-meta">
-            <span>${server.version_name ? esc(server.version_name) : 'версия неизвестна'}</span>
-            <span>на сервере: ${esc(server.first_seen)} → ${esc(server.last_seen)}</span>
-            <span>имя: ${esc(server.username)}</span>
+            <span>${server.version_name ? esc(server.version_name) : esc(t('server.versionUnknown'))}</span>
+            <span>${esc(t('players.seenOnServer', { first: formatLocal(server.first_seen), last: formatLocal(server.last_seen) }))}</span>
+            <span>${esc(t('players.nameLabel', { name: server.username }))}</span>
             ${modeBadge}
           </div>
         </button>`;
@@ -938,58 +1567,203 @@
     detail.innerHTML = `
       <div class="player-detail-head">
         <h2>${esc(data.username)}</h2>
-        <span class="count">${fmt(data.total)} сервер(ов)</span>
+        <span class="count">${esc(t('players.detailCount', { count: fmt(data.total) }))}</span>
       </div>
-      ${truncated ? `<div class="player-detail-note">Показаны последние ${fmt(data.servers.length)} из ${fmt(data.total)}.</div>` : ''}
+      ${truncated ? `<div class="player-detail-note">${esc(t('players.detailShown', { shown: fmt(data.servers.length), total: fmt(data.total) }))}</div>` : ''}
       <div class="player-server-list">${rows}</div>
     `;
     detail.querySelectorAll('.player-server-row').forEach((row) => {
       row.addEventListener('click', () => openServer(row.dataset.ip, Number(row.dataset.port)));
     });
   }
+  // ---------- Server modal and history chart ----------
+  let modalRequestSeq = 0;
 
-  // ---------- Server modal ----------
-  function modalPlayerRowHtml(player) {
-    const mode = player.online_mode === true ? 'online' : player.online_mode === false ? 'offline' : 'unknown';
-    const modeLabel = mode === 'online' ? 'online-mode' : mode === 'offline' ? 'offline-mode' : 'режим ?';
+  function niceMax(value) {
+    if (!Number.isFinite(value) || value <= 0) return 1;
+    const exponent = Math.floor(Math.log10(value));
+    const base = 10 ** exponent;
+    const fraction = value / base;
+    let rounded;
+    if (fraction <= 1) rounded = 1;
+    else if (fraction <= 2) rounded = 2;
+    else if (fraction <= 5) rounded = 5;
+    else rounded = 10;
+    return rounded * base;
+  }
+
+  function renderHistoryChart(history) {
+    const points = history && Array.isArray(history.points) ? history.points : [];
+    const heading = `<div class="chart-head"><div><b>${esc(t('chart.title'))}</b></div>`;
+    if (!points.length) {
+      return `<div class="chart-card">${heading}</div><div class="chart-empty">${esc(t('chart.noHistory'))}</div></div>`;
+    }
+
+    const avg = history.avg_online === null || history.avg_online === undefined
+      ? '—'
+      : fmtDecimal(history.avg_online, 2);
+    const max = history.max_online === null || history.max_online === undefined
+      ? '—'
+      : fmt(history.max_online);
+    const samples = history.online_samples ?? points.length;
+    const summaryText = t('chart.summary', { samples: fmt(samples), avg, max });
+
+    const W = 720;
+    const H = 230;
+    const padL = 44;
+    const padR = 18;
+    const padT = 18;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const parsed = points.map((point) => ({
+      timeMs: parseTimestamp(point.time)?.getTime() ?? 0,
+      rawTime: point.time,
+      online: Math.max(0, Number(point.online_players) || 0),
+      maxPlayers: point.max_players,
+    }));
+    const tMin = parsed[0].timeMs;
+    const tMax = parsed[parsed.length - 1].timeMs;
+    const yMax = niceMax(Math.max(4, ...parsed.map((point) => point.online)));
+    const x = (time) => tMax === tMin
+      ? padL + plotW / 2
+      : padL + ((time - tMin) / (tMax - tMin)) * plotW;
+    const y = (value) => padT + (1 - Math.min(Math.max(value, 0), yMax) / yMax) * plotH;
+
+    const grid = [];
+    for (let i = 0; i <= 4; i += 1) {
+      const value = (yMax * i) / 4;
+      const yPos = y(value);
+      grid.push(
+        `<line class="chart-grid" x1="${padL}" y1="${yPos.toFixed(2)}" x2="${W - padR}" y2="${yPos.toFixed(2)}"></line>` +
+        `<text class="chart-axis" x="${padL - 8}" y="${(yPos + 3.5).toFixed(2)}" text-anchor="end">${esc(fmtDecimal(value, 1))}</text>`
+      );
+    }
+
+    const coords = parsed.map((point) => ({
+      x: x(point.timeMs),
+      y: y(point.online),
+    }));
+    const linePath = coords
+      .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
+      .join(' ');
+    const baseY = y(0).toFixed(2);
+    const areaPath = coords.length >= 2
+      ? `M ${coords[0].x.toFixed(2)} ${baseY} ` +
+        coords.map((point) => `L ${point.x.toFixed(2)} ${point.y.toFixed(2)}`).join(' ') +
+        ` L ${coords[coords.length - 1].x.toFixed(2)} ${baseY} Z`
+      : '';
+
+    const tickTimes = tMax === tMin ? [tMin] : [tMin, tMin + (tMax - tMin) / 2, tMax];
+    const xTicks = tickTimes.map((time, index) => {
+      let anchor = 'middle';
+      let xPos = x(time);
+      if (tickTimes.length === 3 && index === 0) {
+        anchor = 'start';
+        xPos = padL;
+      } else if (tickTimes.length === 3 && index === 2) {
+        anchor = 'end';
+        xPos = W - padR;
+      }
+      return `<text class="chart-axis" x="${xPos.toFixed(2)}" y="${(H - 10).toFixed(2)}" text-anchor="${anchor}">${esc(formatShortLocal(new Date(time)))}</text>`;
+    }).join('');
+
+    const pointTitle = (point) => esc(t('chart.pointTitle', {
+      online: fmt(point.online),
+      max: point.maxPlayers === null || point.maxPlayers === undefined ? '—' : fmt(point.maxPlayers),
+      time: formatLocal(point.rawTime),
+    }));
+
+    let dots = '';
+    if (coords.length <= 30) {
+      dots = coords.map((point, index) => {
+        const isLast = index === coords.length - 1;
+        return `<circle class="chart-dot${isLast ? ' chart-dot-last' : ''}" cx="${point.x.toFixed(2)}" cy="${point.y.toFixed(2)}" r="${isLast ? 4 : 2.6}"><title>${pointTitle(parsed[index])}</title></circle>`;
+      }).join('');
+    } else {
+      const last = coords[coords.length - 1];
+      dots = `<circle class="chart-dot-last" cx="${last.x.toFixed(2)}" cy="${last.y.toFixed(2)}" r="4"><title>${pointTitle(parsed[parsed.length - 1])}</title></circle>`;
+    }
+
     return `
-      <div class="modal-player-row" data-search="${esc((player.username || '').toLowerCase())}">
-        <span class="mp-name">${esc(player.username)}</span>
-        <span class="mp-mode ${mode}">${modeLabel}</span>
-        <span class="mp-time">был(а): ${esc(player.last_seen)}</span>
-        <span class="mp-uuid">${esc(player.uuid)} · впервые: ${esc(player.first_seen)}</span>
+      <div class="chart-card">
+        <div class="chart-head">
+          <div><b>${esc(t('chart.title'))}</b></div>
+          <span class="count">${esc(summaryText)}</span>
+        </div>
+        <div class="chart-wrap">
+          <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('chart.aria'))}" preserveAspectRatio="xMidYMid meet">
+            ${grid.join('')}
+            ${areaPath ? `<path class="chart-area" d="${areaPath}"></path>` : ''}
+            <path class="chart-line" d="${linePath}"></path>
+            ${xTicks}
+            ${dots}
+          </svg>
+        </div>
       </div>`;
   }
 
-  function renderServerModal(data) {
+  function modalPlayerRowHtml(player) {
+    const mode = player.online_mode === true ? 'online' : player.online_mode === false ? 'offline' : 'unknown';
+    const modeLabel = mode === 'online'
+      ? t('modal.playerModeOnline')
+      : mode === 'offline'
+      ? t('modal.playerModeOffline')
+      : t('modal.playerModeUnknown');
+    return `
+      <div class="modal-player-row" data-search="${esc((player.username || '').toLowerCase())}">
+        <span class="mp-name">${esc(player.username)}</span>
+        <span class="mp-mode ${mode}">${esc(modeLabel)}</span>
+        <span class="mp-time">${esc(t('modal.playerLastSeen', { time: formatLocal(player.last_seen) }))}</span>
+        <span class="mp-uuid">${esc(player.uuid)} · ${esc(t('modal.playerFirstSeen', { time: formatLocal(player.first_seen) }))}</span>
+      </div>`;
+  }
+
+  function renderServerModal(data, history) {
+    lastModalData = { detail: data, history };
     const server = data.server;
     const favicon = server.favicon
       ? `<img class="favicon" alt="" src="${esc(server.favicon)}">`
       : `<div class="favicon-placeholder">${esc((server.ip || '?').slice(0, 1))}</div>`;
+    const yesNo = (value) => value === true ? t('modal.yes') : value === false ? t('modal.no') : t('modal.unknown');
+    const avgOnline = server.avg_online === null || server.avg_online === undefined
+      ? '—'
+      : fmtDecimal(server.avg_online, 2);
+    const maxOnline = server.max_online === null || server.max_online === undefined
+      ? '—'
+      : fmt(server.max_online);
     const meta = [
-      ['Версия', server.version_name ? `${server.version_name}${server.version_protocol ? ` (${server.version_protocol})` : ''}` : 'неизвестно'],
-      ['Online mode', server.is_online_mode === true ? 'да' : server.is_online_mode === false ? 'нет' : 'неизвестно'],
-      ['Modded', server.is_modded === true ? 'да' : server.is_modded === false ? 'нет' : 'неизвестно'],
-      ['Secure chat', server.enforces_secure_chat === true ? 'да' : server.enforces_secure_chat === false ? 'нет' : '—'],
-      ['Chat preview', server.previews_chat === true ? 'да' : server.previews_chat === false ? 'нет' : '—'],
-      ['Первый пинг', server.first_pinged],
-      ['Последний пинг', server.last_pinged],
-      ['Игроки онлайн', server.last_time_player_online || '—'],
-      ['Без игроков', server.last_time_no_players_online || '—'],
+      [t('modal.version'), server.version_name
+        ? `${server.version_name}${server.version_protocol ? ` (${server.version_protocol})` : ''}`
+        : t('modal.unknown')],
+      [t('modal.onlineMode'), yesNo(server.is_online_mode)],
+      [t('modal.modded'), yesNo(server.is_modded)],
+      [t('modal.secureChat'), server.enforces_secure_chat === true ? t('modal.yes') : server.enforces_secure_chat === false ? t('modal.no') : '—'],
+      [t('modal.chatPreview'), server.previews_chat === true ? t('modal.yes') : server.previews_chat === false ? t('modal.no') : '—'],
+      [t('modal.avgOnline'), avgOnline],
+      [t('modal.maxOnline'), maxOnline],
+      [t('modal.samples'), fmt(server.online_samples ?? 0)],
+      [t('modal.firstPing'), formatLocal(server.first_pinged)],
+      [t('modal.lastPing'), formatLocal(server.last_pinged)],
+      [t('modal.playersOnlineAt'), server.last_time_player_online ? formatLocal(server.last_time_player_online) : '—'],
+      [t('modal.noPlayersAt'), server.last_time_no_players_online ? formatLocal(server.last_time_no_players_online) : '—'],
     ];
-    if (server.modinfo_type) meta.push(['Modinfo', server.modinfo_type]);
-    if (server.modpackdata_name) meta.push(['Модпак', server.modpackdata_name + (server.modpackdata_version ? ` (${server.modpackdata_version})` : '')]);
-    if (server.fingerprint_field_order) meta.push(['Порядок полей', server.fingerprint_field_order]);
+    if (server.modinfo_type) meta.push([t('modal.modinfo'), server.modinfo_type]);
+    if (server.modpackdata_name) {
+      meta.push([t('modal.modpack'), server.modpackdata_name + (server.modpackdata_version ? ` (${server.modpackdata_version})` : '')]);
+    }
+    if (server.fingerprint_field_order) meta.push([t('modal.fieldOrder'), server.fingerprint_field_order]);
     const metaHtml = meta.map(([key, value]) => `
       <div class="meta-item"><div class="k">${esc(key)}</div><div class="v">${esc(value)}</div></div>
     `).join('');
     const players = data.players || [];
     const playersHtml = players.length
       ? players.map(modalPlayerRowHtml).join('')
-      : emptyHtml('Игроков пока нет', 'Игроки этого сервера ещё не были замечены в базе.');
+      : emptyHtml(t('modal.noPlayersTitle'), t('modal.noPlayersText'));
     const playersNote = data.players_total > players.length
-      ? `показаны последние ${fmt(players.length)} из ${fmt(data.players_total)}`
-      : `${fmt(data.players_total)} игрок(ов) в базе`;
+      ? t('modal.playersShown', { shown: fmt(players.length), total: fmt(data.players_total) })
+      : t('modal.playersInDb', { count: fmt(data.players_total) });
 
     $('modalContent').innerHTML = `
       <div class="detail-head">
@@ -997,19 +1771,20 @@
         <div class="detail-title">
           <h2 id="modalTitle">${esc(server.ip)}:${server.port}</h2>
           <div class="sub">
-            <span><b>${fmt(server.online_players ?? 0)}</b> / ${server.max_players === null || server.max_players === undefined ? '?' : fmt(server.max_players)} игроков онлайн</span>
-            <span>🕒 последний пинг: ${esc(server.last_pinged)}</span>
+            <span><b>${fmt(server.online_players ?? 0)}</b> / ${server.max_players === null || server.max_players === undefined ? '?' : fmt(server.max_players)} ${esc(t('modal.playersOnlineSuffix'))}</span>
+            <span>🕒 ${esc(t('modal.lastPing'))}: ${esc(formatLocal(server.last_pinged))}</span>
           </div>
         </div>
       </div>
-      <div class="detail-desc">${server.description ? esc(server.description) : '<span class="muted">Без описания</span>'}</div>
+      <div class="detail-desc">${server.description ? esc(server.description) : `<span class="muted">${esc(t('server.noDescription'))}</span>`}</div>
+      ${renderHistoryChart(history)}
       <div class="detail-meta-grid">${metaHtml}</div>
       <div class="detail-players-head">
         <div>
-          <h3>Игроки</h3>
+          <h3>${esc(t('modal.players'))}</h3>
           <span class="count">${esc(playersNote)}</span>
         </div>
-        ${players.length > 0 ? '<input class="modal-player-filter" id="modalPlayerFilter" placeholder="Фильтр по нику..." autocomplete="off">' : ''}
+        ${players.length > 0 ? `<input class="modal-player-filter" id="modalPlayerFilter" placeholder="${esc(t('modal.playerFilterPlaceholder'))}" autocomplete="off">` : ''}
       </div>
       <div class="modal-players" id="modalPlayers">${playersHtml}</div>
     `;
@@ -1026,14 +1801,23 @@
   }
 
   async function openServer(ip, port) {
+    const seq = ++modalRequestSeq;
     const modal = $('modal');
     modal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
-    $('modalContent').innerHTML = loadingHtml('Загружаем информацию о сервере…');
+    $('modalContent').innerHTML = loadingHtml(t('modal.loading'));
+    lastModalData = null;
+    const base = '/api/servers/' + encodeURIComponent(ip) + '/' + encodeURIComponent(port);
     try {
-      const data = await api('/api/servers/' + encodeURIComponent(ip) + '/' + encodeURIComponent(port));
-      renderServerModal(data);
+      const [data, history] = await Promise.all([
+        api(base),
+        api(base + '/history').catch(() => null),
+      ]);
+      if (seq !== modalRequestSeq) return;
+      renderServerModal(data, history);
     } catch (err) {
+      if (seq !== modalRequestSeq) return;
+      lastModalData = null;
       $('modalContent').innerHTML = errorHtml(err.message);
     }
     const closeBtn = modal.querySelector('.modal-close');
@@ -1041,6 +1825,8 @@
   }
 
   function closeModal() {
+    modalRequestSeq += 1;
+    lastModalData = null;
     $('modal').classList.add('hidden');
     document.body.style.overflow = '';
     $('modalContent').innerHTML = '';
@@ -1049,26 +1835,75 @@
   document.querySelectorAll('[data-close]').forEach((el) => {
     el.addEventListener('click', closeModal);
   });
+
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !$('modal').classList.contains('hidden')) {
       closeModal();
     }
   });
 
+  function rerenderLocalizedDynamic() {
+    if (lastStats) {
+      renderStats(lastStats);
+    } else if (lastStatsError) {
+      $('statsGrid').innerHTML = `<div class="error-state" style="grid-column:1/-1">${esc(t('stats.loadError', { error: lastStatsError }))}</div>`;
+    }
+
+    if (lastServersData) {
+      renderServers(lastServersData);
+    } else if (lastServersError) {
+      $('serversList').innerHTML = errorHtml(lastServersError);
+      $('serversSummary').textContent = t('summary.loadError');
+    }
+
+    if (lastPlayersData) {
+      renderPlayers(lastPlayersData);
+    } else if (lastPlayersError) {
+      $('playersList').innerHTML = errorHtml(lastPlayersError);
+      $('playersSummary').textContent = t('summary.loadError');
+    }
+
+    if (playersState.selected && lastPlayerDetailData) {
+      renderPlayerDetail(lastPlayerDetailData);
+    } else if (playersState.selected && lastPlayerDetailError) {
+      $('playerDetail').innerHTML = errorHtml(lastPlayerDetailError);
+    } else if (playersState.selected) {
+      if ($('playerDetail').querySelector('.loading-state')) {
+        $('playerDetail').innerHTML = loadingHtml(t('players.detailLoading'));
+      }
+    } else {
+      resetPlayerDetail();
+    }
+
+    if (lastScannerStatus) {
+      renderScannerStatus(lastScannerStatus);
+    }
+    if (lastModalData && !$('modal').classList.contains('hidden')) {
+      renderServerModal(lastModalData.detail, lastModalData.history);
+    }
+    updateRelativeTimes();
+  }
+
   $('refreshBtn').addEventListener('click', () => {
     loadStats();
+    loadScannerStatus();
     if ($('view-players').classList.contains('active')) {
-      if (playersState.q) loadPlayers(playersState.page);
-      if (playersState.selected) selectPlayer(playersState.selected);
+      loadPlayers(playersState.page).then(() => {
+        if (playersState.selected) selectPlayer(playersState.selected);
+      });
     } else {
       loadServers(serversState.page);
     }
   });
 
   // ---------- Init ----------
+  applyLanguage();
   loadStats();
   loadServers(1);
-  renderPlayers({ players: [], total: 0, page: 1, per_page: 24, total_pages: 0 });
+  loadPlayers(1);
+  loadScannerStatus();
+  setInterval(loadScannerStatus, 2000);
+  setInterval(updateRelativeTimes, 30000);
 })();
 </script>
 </body>

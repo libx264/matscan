@@ -25,6 +25,7 @@ use matscan::{
         protocols::{self},
         targets::{Ipv4Range, Ipv4Ranges, ScanRange, ScanRanges},
     },
+    scanner_status::ScannerStatus,
     strategies::{ScanStrategy, StrategyPicker},
     system::{self, DEFAULT_CONFIG_PATH},
     terminal_colors::*,
@@ -104,13 +105,15 @@ async fn main() -> eyre::Result<()> {
     init_tracing(&config);
     info!("Logging initialized");
 
+    let scanner_status = ScannerStatus::new();
+
     if web_only {
         let database = Database::connect(&config.postgres_uri).await?;
         let bind_addr = args
             .get(3)
             .cloned()
             .unwrap_or_else(|| config.web.bind_addr.clone());
-        web::serve(database, &bind_addr).await?;
+        web::serve(database, &bind_addr, scanner_status).await?;
         return Ok(());
     }
 
@@ -238,10 +241,17 @@ async fn main() -> eyre::Result<()> {
         scan_strategies,
         web: None,
         scanner: None,
+        scanner_status,
     };
 
     if runtime.config.web.enabled {
-        match web::start(runtime.database.clone(), &runtime.config.web.bind_addr).await {
+        match web::start(
+            runtime.database.clone(),
+            &runtime.config.web.bind_addr,
+            runtime.scanner_status.clone(),
+        )
+        .await
+        {
             Ok(server) => runtime.web = Some(server),
             Err(err) => eprintln!("web interface failed: {err:#}"),
         }
@@ -327,6 +337,7 @@ struct Runtime {
     scan_strategies: Option<Vec<ScanStrategy>>,
     web: Option<WebServer>,
     scanner: Option<ScannerService>,
+    scanner_status: Arc<ScannerStatus>,
 }
 
 impl Runtime {
@@ -343,6 +354,7 @@ impl Runtime {
             config: self.config.clone(),
             scanner_seed: self.scanner_seed,
             shared_process_data: self.shared_process_data.clone(),
+            scanner_status: self.scanner_status.clone(),
         };
 
         let task_stop = stop.clone();
@@ -350,6 +362,8 @@ impl Runtime {
         let protocol = self.protocol.clone();
         let minecraft_protocol = self.minecraft_protocol.clone();
         let scan_strategies = self.scan_strategies.clone();
+        let task_status = self.scanner_status.clone();
+        self.scanner_status.set_active(true);
         let task = tokio::spawn(async move {
             if let Err(err) = run_scanner_loop(
                 ctx,
@@ -364,6 +378,7 @@ impl Runtime {
             {
                 eprintln!("scanner error: {err:?}");
             }
+            task_status.set_active(false);
         });
 
         ScannerService {
@@ -394,14 +409,19 @@ impl Runtime {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         firewall.cleanup();
+        self.scanner_status.set_active(false);
     }
 
     async fn set_web(&mut self, enabled: bool) -> Result<String, String> {
         if enabled {
             let started = if self.web.is_none() {
-                let server = web::start(self.database.clone(), &self.config.web.bind_addr)
-                    .await
-                    .map_err(|err| format!("failed to start web interface: {err:#}"))?;
+                let server = web::start(
+                    self.database.clone(),
+                    &self.config.web.bind_addr,
+                    self.scanner_status.clone(),
+                )
+                .await
+                .map_err(|err| format!("failed to start web interface: {err:#}"))?;
                 self.web = Some(server);
                 true
             } else {
@@ -644,6 +664,7 @@ struct ScanContext {
     config: Config,
     scanner_seed: u64,
     shared_process_data: Arc<Mutex<SharedData>>,
+    scanner_status: Arc<ScannerStatus>,
 }
 
 async fn sleep_or_stop(duration: Duration, stop: &Arc<AtomicBool>) -> bool {
@@ -743,6 +764,7 @@ async fn perform_scan(
     let scanner_seed = ctx.scanner_seed;
     let scan_duration_secs = ctx.config.scan_duration_secs.unwrap_or(60 * 5);
     let scanner_stop = stop.clone();
+    let scanner_status = ctx.scanner_status.clone();
     let scanner_thread = thread::spawn(move || {
         session.run(
             max_packets_per_second,
@@ -750,6 +772,7 @@ async fn perform_scan(
             scanner_seed,
             scan_duration_secs,
             scanner_stop,
+            scanner_status,
         )
     });
 

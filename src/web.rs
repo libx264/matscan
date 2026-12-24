@@ -4,7 +4,7 @@
 //! the binary, and a few JSON endpoints query the same Postgres database that
 //! the scanner writes to.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -13,7 +13,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder, Row};
 use tokio::{
@@ -22,34 +22,45 @@ use tokio::{
 };
 use tracing::error;
 
-use crate::database::{Database, PgU16, PgU32};
+use crate::{
+    database::{Database, PgU16, PgU32},
+    scanner_status::ScannerStatus,
+};
 
 const INDEX_HTML: &str = include_str!("web_ui.html");
 const MAX_DESCRIPTION_CHARS: usize = 2000;
+const MAX_FILTER_PORTS: usize = 4096;
 
 #[derive(Clone)]
 struct AppState {
     db: Database,
+    scanner_status: Arc<ScannerStatus>,
 }
 
-fn build_router(db: Database) -> Router {
+fn build_router(db: Database, scanner_status: Arc<ScannerStatus>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/api/stats", get(get_stats))
+        .route("/api/scanner/status", get(get_scanner_status))
         .route("/api/servers", get(list_servers))
         .route("/api/servers/{ip}/{port}", get(get_server))
+        .route("/api/servers/{ip}/{port}/history", get(get_server_history))
         .route("/api/players", get(search_players))
         .route("/api/players/{username}", get(get_player))
-        .with_state(AppState { db })
+        .with_state(AppState { db, scanner_status })
 }
 
 /// Serve the web interface until the process exits.
-pub async fn serve(db: Database, bind_addr: &str) -> eyre::Result<()> {
+pub async fn serve(
+    db: Database,
+    bind_addr: &str,
+    scanner_status: Arc<ScannerStatus>,
+) -> eyre::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     println!("web interface listening on http://{local_addr}");
 
-    axum::serve(listener, build_router(db)).await?;
+    axum::serve(listener, build_router(db, scanner_status)).await?;
     Ok(())
 }
 
@@ -75,14 +86,18 @@ impl WebServer {
 }
 
 /// Bind and start the web interface in the background.
-pub async fn start(db: Database, bind_addr: &str) -> eyre::Result<WebServer> {
+pub async fn start(
+    db: Database,
+    bind_addr: &str,
+    scanner_status: Arc<ScannerStatus>,
+) -> eyre::Result<WebServer> {
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     println!("web interface listening on http://{local_addr}");
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let app = build_router(db);
+        let app = build_router(db, scanner_status);
         if let Err(err) = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = shutdown_rx.await;
@@ -104,6 +119,7 @@ async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
+#[derive(Debug)]
 struct ApiError {
     status: StatusCode,
     message: String,
@@ -146,7 +162,7 @@ impl IntoResponse for ApiError {
 }
 
 fn fmt_ts(ts: NaiveDateTime) -> String {
-    ts.format("%Y-%m-%d %H:%M:%S").to_string()
+    ts.and_utc().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 fn fmt_opt_ts(ts: Option<NaiveDateTime>) -> Option<String> {
@@ -206,6 +222,8 @@ struct StatsResponse {
     servers_with_players: i64,
     players_online: i64,
     last_scan: Option<String>,
+    scanner_enabled: bool,
+    scanner_kpps: f64,
 }
 
 async fn get_stats(State(state): State<AppState>) -> Result<Json<StatsResponse>, ApiError> {
@@ -227,13 +245,34 @@ async fn get_stats(State(state): State<AppState>) -> Result<Json<StatsResponse>,
         servers_with_players: row.get(1),
         players_online: row.get(2),
         last_scan: fmt_opt_ts(row.get(3)),
+        scanner_enabled: state.scanner_status.is_active(),
+        scanner_kpps: state.scanner_status.kpps(),
     }))
+}
+
+#[derive(Serialize)]
+struct ScannerStatusResponse {
+    enabled: bool,
+    kpps: f64,
+}
+
+async fn get_scanner_status(State(state): State<AppState>) -> Json<ScannerStatusResponse> {
+    Json(ScannerStatusResponse {
+        enabled: state.scanner_status.is_active(),
+        kpps: state.scanner_status.kpps(),
+    })
 }
 
 #[derive(Deserialize)]
 struct ListServersQuery {
     min_players: Option<i32>,
     max_players: Option<i32>,
+    min_avg_online: Option<f64>,
+    max_avg_online: Option<f64>,
+    min_max_online: Option<i32>,
+    max_max_online: Option<i32>,
+    ports: Option<String>,
+    port: Option<String>,
     player: Option<String>,
     q: Option<String>,
     sort: Option<String>,
@@ -244,8 +283,65 @@ struct ListServersQuery {
 struct ServerFilters {
     min_players: Option<i32>,
     max_players: Option<i32>,
+    min_avg_online: Option<f64>,
+    max_avg_online: Option<f64>,
+    min_max_online: Option<i32>,
+    max_max_online: Option<i32>,
+    ports: Option<Vec<u16>>,
     player: Option<String>,
     q: Option<String>,
+}
+
+fn parse_ports_filter(input: Option<&str>) -> Result<Option<Vec<u16>>, ApiError> {
+    let Some(input) = input.map(str::trim).filter(|input| !input.is_empty()) else {
+        return Ok(None);
+    };
+
+    let mut ports = BTreeSet::new();
+    for token in input.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';')) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let (start, end) = if let Some((start, end)) = token.split_once('-') {
+            let start = start
+                .parse::<u16>()
+                .map_err(|_| ApiError::bad_request("invalid port filter"))?;
+            let end = end
+                .parse::<u16>()
+                .map_err(|_| ApiError::bad_request("invalid port filter"))?;
+            if start > end {
+                return Err(ApiError::bad_request(
+                    "invalid port range: start is greater than end",
+                ));
+            }
+            (start, end)
+        } else {
+            let port = token
+                .parse::<u16>()
+                .map_err(|_| ApiError::bad_request("invalid port filter"))?;
+            (port, port)
+        };
+
+        if (end - start) as usize + 1 > MAX_FILTER_PORTS.saturating_sub(ports.len()) {
+            return Err(ApiError::bad_request("too many ports in filter"));
+        }
+        ports.extend(start..=end);
+    }
+
+    if ports.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ports.into_iter().collect()))
+}
+
+fn validate_avg_bound(value: Option<f64>, name: &str) -> Result<Option<f64>, ApiError> {
+    match value {
+        Some(value) if !value.is_finite() || value < 0.0 => {
+            Err(ApiError::bad_request(format!("invalid {name} filter")))
+        }
+        value => Ok(value),
+    }
 }
 
 fn push_server_filters<'a>(qb: &mut QueryBuilder<'a, Postgres>, filters: &ServerFilters) {
@@ -256,6 +352,28 @@ fn push_server_filters<'a>(qb: &mut QueryBuilder<'a, Postgres>, filters: &Server
     }
     if let Some(max_players) = filters.max_players {
         qb.push(" AND s.online_players <= ").push_bind(max_players);
+    }
+    if let Some(min_avg) = filters.min_avg_online {
+        qb.push(" AND s.online_players_avg >= ").push_bind(min_avg);
+    }
+    if let Some(max_avg) = filters.max_avg_online {
+        qb.push(" AND s.online_players_avg <= ").push_bind(max_avg);
+    }
+    if let Some(min_max) = filters.min_max_online {
+        qb.push(" AND s.online_players_max >= ").push_bind(min_max);
+    }
+    if let Some(max_max) = filters.max_max_online {
+        qb.push(" AND s.online_players_max <= ").push_bind(max_max);
+    }
+    if let Some(ports) = &filters.ports {
+        qb.push(" AND s.port IN (");
+        for (index, port) in ports.iter().enumerate() {
+            if index > 0 {
+                qb.push(", ");
+            }
+            qb.push_bind(PgU16(*port));
+        }
+        qb.push(")");
     }
     if let Some(player) = &filters.player {
         let pattern = contains_pattern(player);
@@ -292,6 +410,9 @@ struct ServerRow {
     is_modded: Option<bool>,
     has_favicon: bool,
     known_players: i64,
+    avg_online: Option<f64>,
+    max_online: Option<i32>,
+    online_samples: i64,
     matching_players: Vec<String>,
 }
 
@@ -308,9 +429,15 @@ async fn list_servers(
     State(state): State<AppState>,
     Query(query): Query<ListServersQuery>,
 ) -> Result<Json<ServersResponse>, ApiError> {
+    let ports = parse_ports_filter(query.ports.as_deref().or(query.port.as_deref()))?;
     let filters = ServerFilters {
         min_players: query.min_players.map(|v| v.max(0)),
         max_players: query.max_players,
+        min_avg_online: validate_avg_bound(query.min_avg_online, "min average online")?,
+        max_avg_online: validate_avg_bound(query.max_avg_online, "max average online")?,
+        min_max_online: query.min_max_online.map(|v| v.max(0)),
+        max_max_online: query.max_max_online,
+        ports,
         player: clean_optional(query.player),
         q: clean_optional(query.q),
     };
@@ -329,7 +456,8 @@ async fn list_servers(
          s.last_time_player_online, s.is_online_mode, s.is_modded, \
          (s.favicon_hash IS NOT NULL) AS has_favicon, \
          (SELECT COUNT(*) FROM server_players p \
-          WHERE p.server_ip = s.ip AND p.server_port = s.port) AS known_players",
+          WHERE p.server_ip = s.ip AND p.server_port = s.port) AS known_players, \
+         s.online_players_avg, s.online_players_max, s.online_samples",
     );
 
     if let Some(player) = &filters.player {
@@ -377,7 +505,10 @@ async fn list_servers(
                 is_modded: row.get(10),
                 has_favicon: row.get(11),
                 known_players: row.get(12),
-                matching_players: row.try_get::<Vec<String>, _>(13).unwrap_or_default(),
+                avg_online: row.get(13),
+                max_online: row.get(14),
+                online_samples: row.get(15),
+                matching_players: row.try_get::<Vec<String>, _>(16).unwrap_or_default(),
             }
         })
         .collect();
@@ -413,6 +544,9 @@ struct ServerDetail {
     modpackdata_name: Option<String>,
     modpackdata_version: Option<String>,
     favicon: Option<String>,
+    avg_online: Option<f64>,
+    max_online: Option<i32>,
+    online_samples: i64,
 }
 
 #[derive(Serialize)]
@@ -447,7 +581,8 @@ async fn get_server(
             s.first_pinged, s.last_time_player_online, s.last_time_no_players_online,
             s.is_online_mode, s.enforces_secure_chat, s.previews_chat, s.is_modded,
             s.modinfo_type, s.fingerprint_field_order, s.modpackdata_name,
-            s.modpackdata_version, s.favicon_hash IS NOT NULL, f.data
+            s.modpackdata_version, s.favicon_hash IS NOT NULL, f.data,
+            s.online_players_avg, s.online_players_max, s.online_samples
         FROM servers s
         LEFT JOIN favicons f ON f.hash = s.favicon_hash
         WHERE s.ip = $1 AND s.port = $2
@@ -487,6 +622,9 @@ async fn get_server(
         modpackdata_name: row.get(17),
         modpackdata_version: row.get(18),
         favicon,
+        avg_online: row.get(21),
+        max_online: row.get(22),
+        online_samples: row.get(23),
     };
 
     let player_rows = sqlx::query(
@@ -531,6 +669,81 @@ async fn get_server(
 }
 
 #[derive(Deserialize)]
+struct HistoryQuery {
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct HistoryPoint {
+    time: String,
+    online_players: i32,
+    max_players: Option<i32>,
+}
+
+#[derive(Serialize)]
+struct HistoryResponse {
+    points: Vec<HistoryPoint>,
+    avg_online: Option<f64>,
+    max_online: Option<i32>,
+    online_samples: i64,
+}
+
+async fn get_server_history(
+    State(state): State<AppState>,
+    Path((ip_str, port)): Path<(String, u16)>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<HistoryResponse>, ApiError> {
+    let ip = ip_str
+        .parse::<Ipv4Addr>()
+        .map_err(|_| ApiError::bad_request("invalid IPv4 address"))?;
+
+    let row = sqlx::query(
+        "SELECT online_players_avg, online_players_max, online_samples \
+         FROM servers WHERE ip = $1 AND port = $2",
+    )
+    .bind(PgU32(ip.to_bits()))
+    .bind(PgU16(port))
+    .fetch_optional(&state.db.pool)
+    .await?;
+    let Some(row) = row else {
+        return Err(ApiError::not_found("server not found"));
+    };
+
+    let limit = query.limit.unwrap_or(300).clamp(1, 2000) as i64;
+    let rows = sqlx::query(
+        r#"
+        SELECT recorded_at, online_players, max_players
+        FROM server_online_history
+        WHERE server_ip = $1 AND server_port = $2
+        ORDER BY recorded_at DESC
+        LIMIT $3
+        "#,
+    )
+    .bind(PgU32(ip.to_bits()))
+    .bind(PgU16(port))
+    .bind(limit)
+    .fetch_all(&state.db.pool)
+    .await?;
+
+    let mut points: Vec<HistoryPoint> = rows
+        .into_iter()
+        .map(|row| HistoryPoint {
+            time: fmt_ts(row.get(0)),
+            online_players: row.get(1),
+            max_players: row.get(2),
+        })
+        .collect();
+    points.reverse();
+
+    Ok(Json(HistoryResponse {
+        points,
+        avg_online: row.get(0),
+        max_online: row.get(1),
+        online_samples: row.get(2),
+    }))
+}
+
+#[derive(Deserialize)]
 struct SearchPlayersQuery {
     q: Option<String>,
     page: Option<usize>,
@@ -558,48 +771,37 @@ async fn search_players(
     Query(query): Query<SearchPlayersQuery>,
 ) -> Result<Json<PlayersResponse>, ApiError> {
     let (page, per_page, offset) = paginate(query.page, query.per_page);
-    let Some(search) = clean_optional(query.q) else {
-        return Ok(Json(PlayersResponse {
-            players: Vec::new(),
-            total: 0,
-            page,
-            per_page,
-            total_pages: 0,
-        }));
-    };
+    let search = clean_optional(query.q);
 
-    let pattern = contains_pattern(&search);
+    let mut count_qb =
+        QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM (SELECT 1 FROM server_players");
+    let mut qb = QueryBuilder::<Postgres>::new(
+        "SELECT username, COUNT(*)::bigint AS servers, MAX(last_seen) AS last_seen \
+         FROM server_players",
+    );
 
-    let count_row = sqlx::query(
-        r#"
-        SELECT COUNT(*) FROM (
-            SELECT 1
-            FROM server_players
-            WHERE username ILIKE $1 ESCAPE '\'
-            GROUP BY username
-        ) grouped
-        "#,
-    )
-    .bind(pattern.clone())
-    .fetch_one(&state.db.pool)
-    .await?;
-    let total: i64 = count_row.get(0);
+    if let Some(search) = &search {
+        let pattern = contains_pattern(search);
+        count_qb
+            .push(" WHERE username ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '\\'");
+        qb.push(" WHERE username ILIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '\\'");
+    }
 
-    let rows = sqlx::query(
-        r#"
-        SELECT username, COUNT(*)::bigint AS servers, MAX(last_seen) AS last_seen
-        FROM server_players
-        WHERE username ILIKE $1 ESCAPE '\'
-        GROUP BY username
-        ORDER BY MAX(last_seen) DESC, username ASC
-        LIMIT $2 OFFSET $3
-        "#,
-    )
-    .bind(pattern)
-    .bind(per_page as i64)
-    .bind(offset)
-    .fetch_all(&state.db.pool)
-    .await?;
+    count_qb.push(" GROUP BY username) grouped");
+    let total: i64 = count_qb
+        .build_query_scalar()
+        .fetch_one(&state.db.pool)
+        .await?;
+
+    qb.push(" GROUP BY username ORDER BY MAX(last_seen) DESC, username ASC LIMIT ")
+        .push_bind(per_page as i64)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let rows = qb.build().fetch_all(&state.db.pool).await?;
 
     let players = rows
         .into_iter()
@@ -711,4 +913,39 @@ async fn get_player(
         total,
         servers,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_port_filters_and_ranges() {
+        assert_eq!(parse_ports_filter(None).unwrap(), None);
+        assert_eq!(parse_ports_filter(Some("  ")).unwrap(), None);
+        assert_eq!(
+            parse_ports_filter(Some("25565, 25566 25565")).unwrap(),
+            Some(vec![25565, 25566])
+        );
+        assert_eq!(
+            parse_ports_filter(Some("25564-25566;25570")).unwrap(),
+            Some(vec![25564, 25565, 25566, 25570])
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_port_filters() {
+        assert!(parse_ports_filter(Some("abc")).is_err());
+        assert!(parse_ports_filter(Some("25566-25565")).is_err());
+        assert!(parse_ports_filter(Some("0-65535")).is_err());
+    }
+
+    #[test]
+    fn formats_timestamps_as_utc_rfc3339() {
+        let ts = chrono::NaiveDate::from_ymd_opt(2026, 12, 24)
+            .unwrap()
+            .and_hms_opt(9, 15, 30)
+            .unwrap();
+        assert_eq!(fmt_ts(ts), "2026-12-24T09:15:30Z");
+    }
 }
