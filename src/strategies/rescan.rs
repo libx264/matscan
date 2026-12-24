@@ -19,15 +19,24 @@ pub enum Sort {
     Oldest,
 }
 
+fn min_confirmed_pass(opts: &RescanConfig, current_pass: u64) -> Option<u64> {
+    if opts.confirmed_within_passes == 0 {
+        None
+    } else {
+        Some(
+            current_pass
+                .saturating_sub(opts.confirmed_within_passes)
+                .max(1),
+        )
+    }
+}
+
 fn build_query_sql(opts: &RescanConfig, current_pass: u64) -> String {
     let mut qb: QueryBuilder<'_, Postgres> =
         QueryBuilder::new("SELECT ip, port FROM servers WHERE TRUE");
-    if opts.confirmed_within_passes > 0 {
+    if let Some(min_pass) = min_confirmed_pass(opts, current_pass) {
         // Only servers confirmed during the previous completed passes. The
         // current pass is excluded so an interrupted pass does not feed itself.
-        let min_pass = current_pass
-            .saturating_sub(opts.confirmed_within_passes)
-            .max(1);
         qb.push(format!(
             " AND last_confirmed_pass >= {min_pass} AND last_confirmed_pass < {current_pass}"
         ));
@@ -63,6 +72,24 @@ fn build_query_sql(opts: &RescanConfig, current_pass: u64) -> String {
     }
 
     qb.into_sql()
+}
+
+/// Delete saved servers that were not confirmed within the configured number
+/// of recent passes. Related player/history rows are removed by foreign key
+/// cascades. `confirmed_within_passes = 0` disables expiry.
+pub async fn delete_expired_servers(
+    database: &Database,
+    opts: &RescanConfig,
+    current_pass: u64,
+) -> eyre::Result<u64> {
+    let Some(min_pass) = min_confirmed_pass(opts, current_pass) else {
+        return Ok(0);
+    };
+    let res = sqlx::query("DELETE FROM servers WHERE last_confirmed_pass < $1")
+        .bind(min_pass as i64)
+        .execute(&database.pool)
+        .await?;
+    Ok(res.rows_affected())
 }
 
 pub async fn get_ranges(
@@ -156,6 +183,29 @@ mod tests {
             ..Default::default()
         };
         assert!(!build_query_sql(&opts, 5).contains("last_confirmed_pass"));
+    }
+
+    #[test]
+    fn expired_threshold_matches_confirmation_window() {
+        let opts = RescanConfig {
+            confirmed_within_passes: 1,
+            ..Default::default()
+        };
+        assert_eq!(min_confirmed_pass(&opts, 2), Some(1));
+        assert_eq!(min_confirmed_pass(&opts, 5), Some(4));
+
+        let opts = RescanConfig {
+            confirmed_within_passes: 3,
+            ..Default::default()
+        };
+        assert_eq!(min_confirmed_pass(&opts, 5), Some(2));
+        assert_eq!(min_confirmed_pass(&opts, 2), Some(1));
+
+        let opts = RescanConfig {
+            confirmed_within_passes: 0,
+            ..Default::default()
+        };
+        assert_eq!(min_confirmed_pass(&opts, 5), None);
     }
 
     #[test]

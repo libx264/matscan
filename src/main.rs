@@ -546,6 +546,19 @@ async fn run_scanner_loop(
             let scanner = &ctx.config.scanner;
             let mut phases = Vec::new();
 
+            let expired_deleted = rescan::delete_expired_servers(
+                &ctx.database,
+                &ctx.config.rescan,
+                pass,
+            )
+            .await?;
+            if expired_deleted > 0 {
+                println!(
+                    "expired servers: deleted {expired_deleted} not confirmed within last {} passes",
+                    ctx.config.rescan.confirmed_within_passes
+                );
+            }
+
             if ctx.config.rescan.enabled {
                 let rescan_start = Instant::now();
                 let ranges = rescan::get_ranges(&ctx.database, &ctx.config.rescan, pass).await?;

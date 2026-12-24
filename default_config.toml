@@ -2,7 +2,7 @@
 
 postgres_uri = 'postgres://matscan:matscan@localhost/matscan'
 
-# packets per second
+# packets per second (set to 0 to disable rate limiting)
 rate = 100_000
 # Delay in seconds between scan cycles (disabled by default; set > 0 to enable)
 sleep_secs = 0
@@ -35,8 +35,9 @@ require_first_port = true
 # before the full IPv4 sweep.
 [rescan]
 enabled = true
-# Only rescan servers confirmed during the last N completed passes.
-# Defaults to 1 (only the immediately preceding pass). Set to 0 to disable.
+# Only keep/rescan servers confirmed during the last N completed passes.
+# Defaults to 1 (only the immediately preceding pass). Set to 0 to disable
+# the pass filter and automatic deletion.
 confirmed_within_passes = 1
 # Maximum number of servers to select for rescanning.
 # Omit or set to 0 to disable the limit.

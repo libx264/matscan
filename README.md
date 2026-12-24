@@ -106,14 +106,14 @@ With `require_first_port = true` (default), every IP is first checked on `first_
 
 Every scan cycle starts with a random rescan phase for saved servers (unless `[rescan].enabled = false`), followed by the full IPv4 sweep:
 
-- Only one `[rescan]` section is used. `confirmed_within_passes` controls eligibility: `1` (default) rescans only servers confirmed by the immediately preceding completed pass; larger values include a wider window of recent passes, and `0` disables the pass filter.
+- Every scan cycle first deletes saved servers that were not confirmed within the last `confirmed_within_passes` completed passes, then runs a random rescan phase for the remaining servers (unless `[rescan].enabled = false`), followed by the full IPv4 sweep: `confirmed_within_passes` controls eligibility: `1` (default) keeps/rescans only servers confirmed by the immediately preceding completed pass; larger values include a wider window of recent passes; `0` disables the pass filter and automatic deletion.
 - `filter_sql` is an optional raw SQL condition on the Postgres `servers` table; omit it or leave it empty to disable the database rule.
 - `limit` is optional; omit it or set `0` to disable the limit. `players_online_ago_max_secs`, `last_ping_ago_max_secs`, and `sort` are also honored.
 - The legacy `[rescan2]`..`[rescan5]`, `rescan_every_secs`, and `[scanner].rescan_first` options are removed (legacy strategy aliases remain accepted); `[rescan].padded` is kept for config compatibility, though the full IPv4 sweep already covers every address.
 
 ## Packet rate limit
 
-Scanning is paced with a token bucket at the single configured `rate` (packets per second). There is no separate packet cap and no dynamic throttling (interface bandwidth or other-traffic priority). A `rate` of `0` sends no packets.
+Scanning is paced with a token bucket at the single configured `rate` (packets per second). There is no separate packet cap and no dynamic throttling (interface bandwidth or other-traffic priority). A `rate` of `0` disables rate limiting entirely (unlimited send speed).
 
 The scanner send thread also runs with lower CPU priority (`nice 10`) and backs off instead of busy-spinning when the kernel send queue is full.
 

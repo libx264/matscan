@@ -551,6 +551,7 @@ impl ScanSession {
     /// retried later.
     ///
     /// Stops promptly when `stop` is set. Returns the number of packets sent.
+    /// `max_packets_per_second == 0` disables rate limiting.
     pub fn run(
         self,
         max_packets_per_second: u64,
@@ -570,11 +571,6 @@ impl ScanSession {
         if target_count == 0 {
             scanner_status.set_kpps(0.0);
             println!("Finished sending 0 packets.");
-            return 0;
-        }
-        if max_packets_per_second == 0 {
-            scanner_status.set_kpps(0.0);
-            println!("packet rate is 0, not sending any packets");
             return 0;
         }
 

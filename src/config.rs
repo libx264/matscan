@@ -8,7 +8,8 @@ use crate::scanner::SourcePort;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub postgres_uri: String,
-    /// Maximum number of packets per second for the scanner.
+    /// Maximum number of packets per second for the scanner. Set to 0 to
+    /// disable rate limiting entirely (unlimited speed).
     pub rate: u64,
 
     /// Number of seconds to wait between scan cycles. Disabled (0) by
@@ -255,9 +256,10 @@ impl ScannerConfig {
 #[serde(deny_unknown_fields)]
 pub struct RescanConfig {
     pub enabled: bool,
-    /// Only rescan servers confirmed within this many most recent completed
-    /// passes. Defaults to 1 (only servers confirmed by the immediately
-    /// preceding pass).
+    /// Only servers confirmed within this many most recent completed passes
+    /// are rescanned or kept in the database. Defaults to 1 (only servers
+    /// confirmed by the immediately preceding pass). Set to 0 to disable the
+    /// pass filter and automatic deletion.
     #[serde(default = "default_confirmed_within_passes")]
     pub confirmed_within_passes: u64,
 

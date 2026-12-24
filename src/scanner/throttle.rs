@@ -1,7 +1,7 @@
 //! Makes sure we send packets at the correct rate.
 //!
 //! Uses a token bucket with a bounded burst (about 10 ms worth of packets) and
-//! a fixed rate limit.
+//! a fixed rate limit. A `max_rate` of 0 disables pacing (unlimited rate).
 
 use std::{
     collections::VecDeque,
@@ -58,43 +58,38 @@ impl Throttler {
             .saturating_duration_since(self.last_refill)
             .as_secs_f64();
         self.last_refill = now;
-        if self.max_rate == 0 {
-            self.tokens = 0.0;
-        } else {
-            let capacity = self.target_batch_size();
-            self.tokens = (self.tokens + elapsed * self.max_rate as f64).min(capacity);
-        }
+        let capacity = self.target_batch_size();
+        self.tokens = (self.tokens + elapsed * self.max_rate as f64).min(capacity);
     }
 
     /// Returns the number of packets that should be sent in the next batch.
     ///
-    /// May sleep briefly to pace packets or when the current rate limit is 0.
-    /// Returns 0 when no packets should be sent right now.
+    /// May sleep briefly to pace packets. Returns 0 when no packets should be
+    /// sent right now. With `max_rate == 0` returns a full batch immediately.
     pub fn next_batch(&mut self) -> u64 {
-        if self.max_rate == 0 {
-            self.tokens = 0.0;
-            self.last_refill = Instant::now();
-            thread::sleep(MAX_SLEEP);
-            return 0;
-        }
-
-        self.refill();
-
-        let target = self.target_batch_size();
-        if self.tokens < target {
-            let needed = target - self.tokens;
-            let wait = Duration::from_secs_f64(needed / self.max_rate as f64).min(MAX_SLEEP);
-            if !wait.is_zero() {
-                thread::sleep(wait);
-            }
+        let batch_size = if self.max_rate == 0 {
+            MAX_BATCH_SIZE as u64
+        } else {
             self.refill();
-        }
 
-        let batch_size = self.tokens.floor() as u64;
-        if batch_size == 0 {
-            return 0;
-        }
-        self.tokens -= batch_size as f64;
+            let target = self.target_batch_size();
+            if self.tokens < target {
+                let needed = target - self.tokens;
+                let wait =
+                    Duration::from_secs_f64(needed / self.max_rate as f64).min(MAX_SLEEP);
+                if !wait.is_zero() {
+                    thread::sleep(wait);
+                }
+                self.refill();
+            }
+
+            let batch_size = self.tokens.floor() as u64;
+            if batch_size == 0 {
+                return 0;
+            }
+            self.tokens -= batch_size as f64;
+            batch_size
+        };
 
         self.batch_buffer.push_back(Batch {
             time: Instant::now(),
@@ -125,5 +120,16 @@ impl Throttler {
 
         ((newest_batch.total_packets_sent_before - oldest_batch.total_packets_sent_before) as f64
             / elapsed) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_rate_disables_pacing() {
+        let mut throttler = Throttler::new(0);
+        assert_eq!(throttler.next_batch(), MAX_BATCH_SIZE as u64);
     }
 }
