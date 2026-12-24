@@ -397,6 +397,19 @@
   .scanner-pill.unknown { color: var(--muted); }
   @keyframes status-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
+  .auto-refresh {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 8px 5px 10px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--panel);
+    color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .auto-refresh:focus-within { border-color: rgba(95, 208, 104, 0.55); }
+  .auto-refresh select {
+    border: 0; background: transparent; color: var(--text);
+    font-size: 12px; font-weight: 700; padding: 1px 2px; cursor: pointer; outline: none;
+  }
+  .auto-refresh select option { background: var(--panel); color: var(--text); }
+
   .field.stat-field { width: 132px; }
   .field.port-field { width: 180px; }
 
@@ -421,6 +434,7 @@
   .chart-empty { color: var(--muted); font-size: 12.5px; padding: 22px 4px; text-align: center; }
 
   @media (max-width: 720px) {
+    .top-actions { flex-wrap: wrap; justify-content: flex-end; }
     .scanner-pill { order: 5; width: 100%; justify-content: center; }
     .field.stat-field { width: calc(50% - 6px); }
     .field.port-field { width: 100%; }
@@ -446,6 +460,17 @@
       <span class="status-dot"></span>
       <span id="scannerStatusText" data-i18n="scanner.checking">Checking scanner…</span>
     </div>
+    <label class="auto-refresh" title="Automatic data and scanner rate refresh interval" data-i18n-title="actions.autoRefreshTitle">
+      <span data-i18n="actions.autoRefresh">Auto-refresh</span>
+      <select id="autoRefreshSelect" aria-label="Auto-refresh interval" data-i18n-aria-label="actions.autoRefreshAria">
+        <option value="0" data-i18n="refresh.off">Off</option>
+        <option value="2" data-i18n="refresh.secs2">2 s</option>
+        <option value="5" data-i18n="refresh.secs5">5 s</option>
+        <option value="10" data-i18n="refresh.secs10">10 s</option>
+        <option value="30" data-i18n="refresh.secs30">30 s</option>
+        <option value="60" data-i18n="refresh.min1">1 min</option>
+      </select>
+    </label>
     <button class="btn ghost small" type="button" id="langToggle" title="Switch to Russian">🌐 RU</button>
     <button class="btn ghost small" type="button" id="refreshBtn" title="Refresh data" data-i18n-title="actions.refreshTitle">
       <span aria-hidden="true">⟳</span> <span data-i18n="actions.refresh">Refresh</span>
@@ -551,6 +576,9 @@
   const $ = (id) => document.getElementById(id);
   const LANG_KEY = 'matscan_lang';
   const LOCALES = { en: 'en-US', ru: 'ru-RU' };
+  const AUTO_REFRESH_KEY = 'matscan_autorefresh';
+  const AUTO_REFRESH_OPTIONS = [0, 2, 5, 10, 30, 60];
+  const DEFAULT_AUTO_REFRESH_SECS = 5;
 
   const translations = {
     en: {
@@ -561,6 +589,15 @@
       'tabs.players': 'Players',
       'actions.refresh': 'Refresh',
       'actions.refreshTitle': 'Refresh data',
+      'actions.autoRefresh': 'Auto-refresh',
+      'actions.autoRefreshTitle': 'Automatic data and scanner rate refresh interval',
+      'actions.autoRefreshAria': 'Auto-refresh interval',
+      'refresh.off': 'Off',
+      'refresh.secs2': '2 s',
+      'refresh.secs5': '5 s',
+      'refresh.secs10': '10 s',
+      'refresh.secs30': '30 s',
+      'refresh.min1': '1 min',
       'scanner.checking': 'Checking scanner…',
       'scanner.unavailable': 'Scanner status unavailable',
       'scanner.disabled': 'Scanner disabled',
@@ -704,6 +741,15 @@
       'tabs.players': 'Игроки',
       'actions.refresh': 'Обновить',
       'actions.refreshTitle': 'Обновить данные',
+      'actions.autoRefresh': 'Автообновление',
+      'actions.autoRefreshTitle': 'Интервал автообновления данных и скорости сканера',
+      'actions.autoRefreshAria': 'Интервал автообновления',
+      'refresh.off': 'Выкл.',
+      'refresh.secs2': '2 с',
+      'refresh.secs5': '5 с',
+      'refresh.secs10': '10 с',
+      'refresh.secs30': '30 с',
+      'refresh.min1': '1 мин',
       'scanner.checking': 'Проверяем сканер…',
       'scanner.unavailable': 'Статус сканера недоступен',
       'scanner.disabled': 'Сканер отключён',
@@ -856,7 +902,22 @@
     return 'en';
   }
 
+  function parseAutoRefreshValue(raw) {
+    if (raw === null || raw === undefined || raw === '') return DEFAULT_AUTO_REFRESH_SECS;
+    const seconds = Number(raw);
+    return AUTO_REFRESH_OPTIONS.includes(seconds) ? seconds : DEFAULT_AUTO_REFRESH_SECS;
+  }
+
+  function loadAutoRefreshSetting() {
+    try {
+      return parseAutoRefreshValue(localStorage.getItem(AUTO_REFRESH_KEY));
+    } catch (_) {
+      return DEFAULT_AUTO_REFRESH_SECS;
+    }
+  }
+
   let currentLang = detectLanguage();
+  let autoRefreshSecs = loadAutoRefreshSetting();
   const localFormatterCache = {};
   const shortFormatterCache = {};
   const relativeFormatterCache = {};
@@ -1063,6 +1124,10 @@
   let lastModalData = null;
   let lastScannerStatus = null;
   let scannerStatusBusy = false;
+  let autoRefreshTimer = null;
+  let autoRefreshBusy = false;
+  let currentModalServer = null;
+  let modalPlayerQuery = '';
 
   function updateRelativeTimes() {
     document.querySelectorAll('.rel-time').forEach((el) => {
@@ -1182,11 +1247,12 @@
     `;
   }
 
-  async function loadStats() {
+  async function loadStats(silent = false) {
     try {
       const stats = await api('/api/stats');
       renderStats(stats);
     } catch (err) {
+      if (silent) return;
       lastStats = null;
       lastStatsError = err.message;
       $('statsGrid').innerHTML = `<div class="error-state" style="grid-column:1/-1">${esc(t('stats.loadError', { error: err.message }))}</div>`;
@@ -1341,13 +1407,15 @@
     renderPager($('serversPagerTop'), data.page, data.total_pages, (page) => loadServers(page));
   }
 
-  async function loadServers(page) {
+  async function loadServers(page, silent = false) {
     const state = serversState;
     state.page = Math.max(1, Number(page) || 1);
     const seq = ++state.seq;
     const list = $('serversList');
-    list.innerHTML = loadingHtml(t('servers.loading'));
-    $('serversSummary').textContent = t('summary.loading');
+    if (!silent) {
+      list.innerHTML = loadingHtml(t('servers.loading'));
+      $('serversSummary').textContent = t('summary.loading');
+    }
     try {
       const data = await api('/api/servers', {
         page: state.page,
@@ -1367,12 +1435,13 @@
       state.total = data.total;
       state.totalPages = data.total_pages;
       if (state.page > 1 && !data.servers.length && data.total_pages > 0) {
-        loadServers(data.total_pages);
+        loadServers(data.total_pages, silent);
         return;
       }
       renderServers(data);
     } catch (err) {
       if (seq !== state.seq) return;
+      if (silent) return;
       lastServersData = null;
       lastServersError = err.message;
       list.innerHTML = errorHtml(err.message);
@@ -1464,13 +1533,15 @@
     renderPager($('playersPagerTop'), data.page, data.total_pages, (page) => loadPlayers(page));
   }
 
-  async function loadPlayers(page) {
+  async function loadPlayers(page, silent = false) {
     const state = playersState;
     const query = state.q.trim();
     state.page = Math.max(1, Number(page) || 1);
     const seq = ++state.seq;
-    $('playersList').innerHTML = loadingHtml(query ? t('players.searchingList') : t('players.loadingList'));
-    $('playersSummary').textContent = t('summary.loading');
+    if (!silent) {
+      $('playersList').innerHTML = loadingHtml(query ? t('players.searchingList') : t('players.loadingList'));
+      $('playersSummary').textContent = t('summary.loading');
+    }
     try {
       const data = await api('/api/players', {
         q: query,
@@ -1481,12 +1552,13 @@
       state.total = data.total;
       state.totalPages = data.total_pages;
       if (state.page > 1 && !data.players.length && data.total_pages > 0) {
-        loadPlayers(data.total_pages);
+        loadPlayers(data.total_pages, silent);
         return;
       }
       renderPlayers(data);
     } catch (err) {
       if (seq !== state.seq) return;
+      if (silent) return;
       lastPlayersData = null;
       lastPlayersError = err.message;
       $('playersList').innerHTML = errorHtml(err.message);
@@ -1510,7 +1582,7 @@
     loadPlayers(1);
   });
 
-  async function selectPlayer(username) {
+  async function selectPlayer(username, silent = false) {
     const state = playersState;
     state.selected = username;
     document.querySelectorAll('.player-row').forEach((row) => {
@@ -1518,7 +1590,7 @@
     });
     const detail = $('playerDetail');
     const seq = ++state.detailSeq;
-    detail.innerHTML = loadingHtml(t('players.detailLoading'));
+    if (!silent) detail.innerHTML = loadingHtml(t('players.detailLoading'));
     try {
       const data = await api('/api/players/' + encodeURIComponent(username));
       if (seq !== state.detailSeq) return;
@@ -1526,6 +1598,7 @@
       renderPlayerDetail(data);
     } catch (err) {
       if (seq !== state.detailSeq) return;
+      if (silent) return;
       lastPlayerDetailData = null;
       lastPlayerDetailError = err.message;
       detail.innerHTML = errorHtml(err.message);
@@ -1704,6 +1777,13 @@
       </div>`;
   }
 
+  function applyModalPlayerFilter() {
+    const needle = modalPlayerQuery.trim().toLowerCase();
+    document.querySelectorAll('#modalPlayers .modal-player-row').forEach((row) => {
+      row.style.display = !needle || row.dataset.search.includes(needle) ? '' : 'none';
+    });
+  }
+
   function modalPlayerRowHtml(player) {
     const mode = player.online_mode === true ? 'online' : player.online_mode === false ? 'offline' : 'unknown';
     const modeLabel = mode === 'online'
@@ -1791,12 +1871,12 @@
 
     const filter = $('modalPlayerFilter');
     if (filter) {
+      filter.value = modalPlayerQuery;
       filter.addEventListener('input', () => {
-        const needle = filter.value.trim().toLowerCase();
-        document.querySelectorAll('#modalPlayers .modal-player-row').forEach((row) => {
-          row.style.display = !needle || row.dataset.search.includes(needle) ? '' : 'none';
-        });
+        modalPlayerQuery = filter.value;
+        applyModalPlayerFilter();
       });
+      applyModalPlayerFilter();
     }
   }
 
@@ -1807,6 +1887,8 @@
     document.body.style.overflow = 'hidden';
     $('modalContent').innerHTML = loadingHtml(t('modal.loading'));
     lastModalData = null;
+    currentModalServer = { ip, port };
+    modalPlayerQuery = '';
     const base = '/api/servers/' + encodeURIComponent(ip) + '/' + encodeURIComponent(port);
     try {
       const [data, history] = await Promise.all([
@@ -1824,9 +1906,29 @@
     if (closeBtn) closeBtn.focus();
   }
 
+  async function refreshOpenServer() {
+    if (!currentModalServer || $('modal').classList.contains('hidden')) return;
+    const { ip, port } = currentModalServer;
+    const seq = ++modalRequestSeq;
+    const base = '/api/servers/' + encodeURIComponent(ip) + '/' + encodeURIComponent(port);
+    try {
+      const [data, history] = await Promise.all([
+        api(base),
+        api(base + '/history').catch(() => null),
+      ]);
+      if (seq !== modalRequestSeq) return;
+      if (!currentModalServer || currentModalServer.ip !== ip || currentModalServer.port !== port) return;
+      renderServerModal(data, history);
+    } catch (_) {
+      // Keep showing the last successfully loaded server details.
+    }
+  }
+
   function closeModal() {
     modalRequestSeq += 1;
     lastModalData = null;
+    currentModalServer = null;
+    modalPlayerQuery = '';
     $('modal').classList.add('hidden');
     document.body.style.overflow = '';
     $('modalContent').innerHTML = '';
@@ -1884,6 +1986,54 @@
     updateRelativeTimes();
   }
 
+  function scheduleAutoRefresh() {
+    if (autoRefreshTimer !== null) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    if (autoRefreshSecs > 0) {
+      autoRefreshTimer = setInterval(() => {
+        autoRefreshTick();
+      }, autoRefreshSecs * 1000);
+    }
+  }
+
+  function applyAutoRefreshSetting(value, persist) {
+    autoRefreshSecs = parseAutoRefreshValue(value);
+    const select = $('autoRefreshSelect');
+    if (select) select.value = String(autoRefreshSecs);
+    if (persist) {
+      try { localStorage.setItem(AUTO_REFRESH_KEY, String(autoRefreshSecs)); } catch (_) { /* ignore storage errors */ }
+    }
+    scheduleAutoRefresh();
+  }
+
+  async function autoRefreshTick() {
+    if (autoRefreshSecs <= 0 || document.hidden || autoRefreshBusy) return;
+    autoRefreshBusy = true;
+    try {
+      const tasks = [loadScannerStatus(), loadStats(true)];
+      if ($('view-players').classList.contains('active')) {
+        tasks.push((async () => {
+          await loadPlayers(playersState.page, true);
+          if (playersState.selected) await selectPlayer(playersState.selected, true);
+        })());
+      } else {
+        tasks.push(loadServers(serversState.page, true));
+      }
+      if (currentModalServer && !$('modal').classList.contains('hidden')) {
+        const active = document.activeElement;
+        const editingModalInput = active
+          && $('modalContent').contains(active)
+          && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
+        if (!editingModalInput) tasks.push(refreshOpenServer());
+      }
+      await Promise.allSettled(tasks);
+    } finally {
+      autoRefreshBusy = false;
+    }
+  }
+
   $('refreshBtn').addEventListener('click', () => {
     loadStats();
     loadScannerStatus();
@@ -1894,15 +2044,24 @@
     } else {
       loadServers(serversState.page);
     }
+    if (currentModalServer && !$('modal').classList.contains('hidden')) {
+      refreshOpenServer();
+    }
+  });
+
+  $('autoRefreshSelect').addEventListener('change', () => {
+    applyAutoRefreshSetting($('autoRefreshSelect').value, true);
+    if (autoRefreshSecs > 0) autoRefreshTick();
   });
 
   // ---------- Init ----------
+  $('autoRefreshSelect').value = String(autoRefreshSecs);
   applyLanguage();
   loadStats();
   loadServers(1);
   loadPlayers(1);
   loadScannerStatus();
-  setInterval(loadScannerStatus, 2000);
+  scheduleAutoRefresh();
   setInterval(updateRelativeTimes, 30000);
 })();
 </script>

@@ -113,6 +113,7 @@ Features:
 
 - English and Russian interface with automatic browser-language detection and a manual language switch
 - Live scanner indicator: shows when scanning is disabled, or the current scanner send rate in `kpps` while enabled
+- Configurable auto-refresh interval (persisted in the browser), updating visible data and the scanner `kpps` indicator together
 - Server list with pagination, quick online-player presets, and filters by current, average, and peak online players plus server ports
 - Text search by description or version, and filtering servers by player name
 - Per-server details with favicon, protocol/version info, metadata, average/peak online stats, and a per-server online-player history graph
