@@ -6,8 +6,9 @@ matscan is heavily inspired by [masscan](https://github.com/robertdavidgraham/ma
 
 ## Features
 
-- Guaranteed scanning of the entire IPv4 range (a persisted sweep cursor covers every address each cycle; targets are shuffled for every scan)
-- Random rescans of already discovered servers at the start of every scan cycle, before the next IPv4 sweep chunk (can be disabled with `[scanner].rescan_first = false`)
+- Guaranteed scanning of the entire IPv4 range every scan cycle (targets are shuffled for every scan)
+- Random rescans of servers confirmed during recent completed passes at the start of every scan cycle, before the full IPv4 sweep (can be disabled with `[rescan].enabled = false`)
+- Configurable destination port range with a first-port gate: when the first port responds, the rest of the range is randomly scanned for that IP; the gate can be disabled
 - Works well even on relatively low scan rates and with lots of packet drops (running in production at ~50kpps)
 - Can be run in a distributed fashion
 - Customizable rescanning (rescan servers with players online more often, etc)
@@ -63,7 +64,7 @@ A systemd unit is installed as `/etc/systemd/system/matscan.service` (not enable
 ```
 
 - `/etc/matscan/config.toml` and `/etc/matscan/exclude.conf` are created automatically with default contents if either file is missing.
-- `/var/lib/matscan` is the service working directory (where the IPv4 sweep cursor `ipv4_sweep.json` is stored).
+- `/var/lib/matscan` is the service working directory (where `scan_state.json` stores the completed pass counter).
 - `/usr/local/bin/matscanctl` (also available as `matscan ctl`) controls a running service and saves the change to the config file while the service stays up:
 
 ```sh
@@ -88,23 +89,31 @@ The matching iptables `DROP` rule for the source port range is installed automat
 
 `matscan` has a single normal strategy, `AllIpv4` (legacy strategy names in `[scanner].strategies` are accepted as aliases). It guarantees complete IPv4 coverage:
 
-- The sweep cursor is persisted in `ipv4_sweep.json` in the working directory (`/var/lib/matscan` for the systemd service).
-- Each scan gets a budget of `rate * scan_duration_secs` targets. The rescan phase uses at most half of it (or fewer, if there are fewer saved servers); the remaining budget is used for the next contiguous IPv4 sweep chunk. The chunk is shuffled and sent completely before the cursor advances. After `255.255.255.255` the cursor wraps to `0.0.0.0` and starts the next cycle.
-- If the scanner is stopped mid-chunk, the cursor is not advanced, so the chunk is retried later instead of being skipped.
+- Every scan cycle scans the whole IPv4 range (minus `exclude.conf`), shuffled in random order. There is no per-cycle target budget or partial sweep cursor.
+- `debug.only_scan_addr` scans only the configured address and ignores `exclude.conf`.
+- `sleep_secs` controls an optional pause between cycles: it is disabled by default (`0`), and a positive value enables the delay.
 
-By default every scan cycle starts with a random rescan phase for already discovered servers, then scans the next IPv4 chunk:
+Destination ports are configured under `[scanner]`:
 
-- Enabled `[rescan]`, `[rescan2]`, ... configs select saved servers from PostgreSQL; `filter_sql`, `players_online_ago_max_secs`, `limit`, and `sort` are honored. The legacy `rescan_every_secs` minimum-age filter is not applied because rescans run at the start of every cycle.
-- The rescan phase is capped at half the cycle budget so full IPv4 coverage always keeps making progress; saved servers are shuffled before sending.
-- `[rescan*].padded` is retained for config compatibility, but the main sweep already covers the whole IPv4 range.
+```toml
+[scanner]
+port_range = { min = 25565, max = 25565 } # default: 25565 only
+first_port = 25565
+require_first_port = true # false = scan the whole range for every IP
+```
 
-Set `[scanner].rescan_first = false` to skip the rescan phase; the full cycle budget is then used for the shuffled IPv4 sweep chunk. `sleep_secs` controls an optional pause between cycles: it is disabled by default (`0`), and a positive value enables the delay.
+With `require_first_port = true` (default), every IP is first checked on `first_port`. If it returns a valid server response during the current pass, the rest of `port_range` is then scanned for that IP in shuffled order. Set `require_first_port = false` to scan the whole configured port range for every IP unconditionally. Rescanning works with the exact saved `IP:port` pairs.
+
+Every scan cycle starts with a random rescan phase for saved servers (unless `[rescan].enabled = false`), followed by the full IPv4 sweep:
+
+- Only one `[rescan]` section is used. `confirmed_within_passes` controls eligibility: `1` (default) rescans only servers confirmed by the immediately preceding completed pass; larger values include a wider window of recent passes, and `0` disables the pass filter.
+- `filter_sql` is an optional raw SQL condition on the Postgres `servers` table; omit it or leave it empty to disable the database rule.
+- `limit` is optional; omit it or set `0` to disable the limit. `players_online_ago_max_secs`, `last_ping_ago_max_secs`, and `sort` are also honored.
+- The legacy `[rescan2]`..`[rescan5]`, `rescan_every_secs`, and `[scanner].rescan_first` options are removed (legacy strategy aliases remain accepted); `[rescan].padded` is kept for config compatibility, though the full IPv4 sweep already covers every address.
 
 ## Packet rate limit
 
-Scanning is paced with a token bucket at `rate` packets per second. No dynamic throttling (interface bandwidth or other-traffic priority) is performed.
-
-- `packet_limit_pps` (default `0`, disabled) is an optional hard packet-rate cap on top of `rate`: when nonzero, the effective rate is `min(rate, packet_limit_pps)`. Set it to `0` to disable the cap.
+Scanning is paced with a token bucket at the single configured `rate` (packets per second). There is no separate packet cap and no dynamic throttling (interface bandwidth or other-traffic priority). A `rate` of `0` sends no packets.
 
 The scanner send thread also runs with lower CPU priority (`nice 10`) and backs off instead of busy-spinning when the kernel send queue is full.
 

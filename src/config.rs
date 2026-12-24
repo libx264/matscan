@@ -4,22 +4,12 @@ use serde::Deserialize;
 
 use crate::scanner::SourcePort;
 
-fn default_packet_limit_pps() -> u64 {
-    0
-}
-
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub postgres_uri: String,
     /// Maximum number of packets per second for the scanner.
     pub rate: u64,
-
-    /// Optional hard packet-rate cap in packets per second, applied on top of
-    /// `rate` (the effective rate is `min(rate, packet_limit_pps)` when
-    /// nonzero). Defaults to 0 (disabled). Set to 0 to disable the limit.
-    #[serde(default = "default_packet_limit_pps")]
-    pub packet_limit_pps: u64,
 
     /// Number of seconds to wait between scan cycles. Disabled (0) by
     /// default. You can set this to a positive value to leave a delay between
@@ -47,12 +37,6 @@ pub struct Config {
     #[serde(default)]
     pub p0f: P0fProfile,
 
-    /// The maximum amount of time each scan should take. The scanner sizes
-    /// each IPv4 sweep chunk from `rate * scan_duration_secs`, so every scan
-    /// finishes roughly within this duration. Defaults to 5 minutes.
-    #[serde(default)]
-    pub scan_duration_secs: Option<u64>,
-
     /// The maximum amount of time to wait for a ping response before giving up.
     /// Defaults to 60 seconds.
     #[serde(default)]
@@ -62,20 +46,11 @@ pub struct Config {
 
     pub scanner: ScannerConfig,
 
-    /// Saved servers (from `[rescan]`, `[rescan2]`, ...) are randomly
-    /// rescanned at the start of every scan cycle, before the next chunk of
-    /// the guaranteed IPv4 sweep, unless `[scanner].rescan_first` is false.
-    // useful if you want do be doing rescanning with different options
+    /// Saved servers are randomly rescanned at the start of every scan cycle,
+    /// before the IPv4 sweep. Only servers confirmed within the configured
+    /// number of recent passes are eligible.
     #[serde(default)]
     pub rescan: RescanConfig,
-    #[serde(default)]
-    pub rescan2: RescanConfig,
-    #[serde(default)]
-    pub rescan3: RescanConfig,
-    #[serde(default)]
-    pub rescan4: RescanConfig,
-    #[serde(default)]
-    pub rescan5: RescanConfig,
 
     /// Log to a Discord webhook if a player with a given username joins a
     /// server. This works best if you're rescanning quickly and not
@@ -154,11 +129,18 @@ pub struct TargetConfig {
 #[serde(deny_unknown_fields)]
 pub struct ScannerConfig {
     pub enabled: bool,
-    /// Rescan saved servers at the start of each scan cycle, before the next
-    /// shuffled IPv4 sweep chunk. Defaults to true. Set to false to skip
-    /// rescans and spend the whole cycle on the guaranteed IPv4 sweep.
-    #[serde(default = "default_rescan_first")]
-    pub rescan_first: bool,
+    /// Destination port range scanned during the IPv4 sweep.
+    /// Defaults to port 25565 only.
+    #[serde(default)]
+    pub port_range: PortRangeConfig,
+    /// First port checked for every IP. Defaults to 25565.
+    #[serde(default = "default_first_port")]
+    pub first_port: u16,
+    /// If true (default), the rest of `port_range` is scanned for an IP only
+    /// after `first_port` returns a valid server response. If false, the whole
+    /// port range is scanned for every IP.
+    #[serde(default = "default_require_first_port")]
+    pub require_first_port: bool,
     /// The list of strategies that we'll use to scan. The current scanner has
     /// a single strategy, `AllIpv4`, which guarantees complete IPv4 coverage.
     /// Legacy strategy names are accepted as aliases.
@@ -166,18 +148,118 @@ pub struct ScannerConfig {
     pub strategies: Option<Vec<String>>,
 }
 
-fn default_rescan_first() -> bool {
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PortRangeConfig {
+    #[serde(default = "default_first_port")]
+    pub min: u16,
+    #[serde(default = "default_first_port")]
+    pub max: u16,
+}
+
+impl Default for PortRangeConfig {
+    fn default() -> Self {
+        Self {
+            min: default_first_port(),
+            max: default_first_port(),
+        }
+    }
+}
+
+impl PortRangeConfig {
+    pub fn contains(&self, port: u16) -> bool {
+        self.min <= port && port <= self.max
+    }
+
+    pub fn count(&self) -> u32 {
+        if self.min > self.max {
+            0
+        } else {
+            u32::from(self.max) - u32::from(self.min) + 1
+        }
+    }
+}
+
+fn default_first_port() -> u16 {
+    25565
+}
+
+fn default_require_first_port() -> bool {
     true
 }
 
-#[derive(Deserialize, Default, Clone)]
+fn default_confirmed_within_passes() -> u64 {
+    1
+}
+
+impl ScannerConfig {
+    pub fn validate(&self) -> eyre::Result<()> {
+        if self.port_range.min > self.port_range.max {
+            eyre::bail!(
+                "invalid scanner.port_range: min {} is greater than max {}",
+                self.port_range.min,
+                self.port_range.max
+            );
+        }
+        Ok(())
+    }
+
+    /// Port ranges scanned after `first_port` succeeds, excluding `first_port`.
+    pub fn extra_port_ranges(&self) -> Vec<(u16, u16)> {
+        let range = self.port_range;
+        if range.min > range.max {
+            return Vec::new();
+        }
+        if !range.contains(self.first_port) {
+            return vec![(range.min, range.max)];
+        }
+        let mut ranges = Vec::new();
+        if self.first_port > range.min {
+            ranges.push((range.min, self.first_port - 1));
+        }
+        if self.first_port < range.max {
+            ranges.push((self.first_port + 1, range.max));
+        }
+        ranges
+    }
+
+    /// All port ranges scanned when `require_first_port` is disabled.
+    pub fn all_port_ranges(&self) -> Vec<(u16, u16)> {
+        let mut intervals = self.extra_port_ranges();
+        intervals.push((self.first_port, self.first_port));
+        intervals.sort_unstable();
+
+        let mut merged: Vec<(u16, u16)> = Vec::new();
+        for (start, end) in intervals {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        merged
+    }
+
+    /// Number of destination ports in `port_range` other than `first_port`.
+    pub fn extra_port_count(&self) -> u32 {
+        self.extra_port_ranges()
+            .into_iter()
+            .map(|(min, max)| u32::from(max) - u32::from(min) + 1)
+            .sum()
+    }
+}
+
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RescanConfig {
     pub enabled: bool,
-    /// Kept for config compatibility. Saved servers are now randomly rescanned
-    /// at the beginning of every scan cycle, before the IPv4 sweep, unless
-    /// `[scanner].rescan_first` is false.
-    pub rescan_every_secs: u64,
+    /// Only rescan servers confirmed within this many most recent completed
+    /// passes. Defaults to 1 (only servers confirmed by the immediately
+    /// preceding pass).
+    #[serde(default = "default_confirmed_within_passes")]
+    pub confirmed_within_passes: u64,
 
     #[serde(default)]
     pub players_online_ago_max_secs: Option<u64>,
@@ -189,7 +271,12 @@ pub struct RescanConfig {
     #[serde(default)]
     pub last_ping_ago_max_secs: Option<u64>,
 
+    /// Maximum number of servers to select for rescanning. Omit or set 0 to
+    /// disable the limit.
+    #[serde(default)]
     pub limit: Option<usize>,
+    /// Raw SQL condition (trusted). Omit or set to an empty string to disable
+    /// the database filter.
     #[serde(default)]
     pub filter_sql: String,
     #[serde(default)]
@@ -200,6 +287,21 @@ pub struct RescanConfig {
     /// the main IPv4 sweep already covers every address.
     #[serde(default)]
     pub padded: bool,
+}
+
+impl Default for RescanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            confirmed_within_passes: default_confirmed_within_passes(),
+            players_online_ago_max_secs: None,
+            last_ping_ago_max_secs: None,
+            limit: None,
+            filter_sql: String::new(),
+            sort: None,
+            padded: false,
+        }
+    }
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -263,15 +365,27 @@ enabled = true
 "#;
 
     #[test]
-    fn legacy_config_defaults_to_rescan_first_and_no_sleep() {
+    fn legacy_config_defaults_to_single_port_and_last_pass_rescan() {
         let config: Config = toml::from_str(BASE_CONFIG).unwrap();
-        assert!(config.scanner.rescan_first);
         assert_eq!(config.sleep_secs, None);
         assert_eq!(config.sleep_secs.unwrap_or(0), 0);
+        assert_eq!(
+            config.scanner.port_range,
+            PortRangeConfig {
+                min: 25565,
+                max: 25565
+            }
+        );
+        assert_eq!(config.scanner.first_port, 25565);
+        assert!(config.scanner.require_first_port);
+        assert_eq!(config.scanner.extra_port_count(), 0);
+        assert_eq!(config.rescan.confirmed_within_passes, 1);
+        assert!(config.rescan.limit.is_none());
+        assert!(config.rescan.filter_sql.is_empty());
     }
 
     #[test]
-    fn rescan_first_and_sleep_are_configurable() {
+    fn port_range_and_rescan_options_are_configurable() {
         let raw = r#"
 postgres_uri = "postgres://localhost/matscan"
 rate = 1000
@@ -284,13 +398,68 @@ protocol_version = 47
 
 [scanner]
 enabled = true
-rescan_first = false
+port_range = { min = 25565, max = 25570 }
+first_port = 25565
+require_first_port = false
+
+[rescan]
+enabled = true
+confirmed_within_passes = 3
+limit = 0
+filter_sql = ""
 "#;
         let config: Config = toml::from_str(raw).unwrap();
-        assert!(!config.scanner.rescan_first);
+        assert_eq!(config.scanner.port_range.min, 25565);
+        assert_eq!(config.scanner.port_range.max, 25570);
+        assert_eq!(config.scanner.first_port, 25565);
+        assert!(!config.scanner.require_first_port);
+        assert_eq!(config.scanner.extra_port_count(), 5);
+        assert_eq!(config.scanner.extra_port_ranges(), vec![(25566, 25570)]);
+        assert_eq!(config.scanner.all_port_ranges(), vec![(25565, 25570)]);
         assert_eq!(config.sleep_secs, Some(10));
+        assert_eq!(config.rescan.confirmed_within_passes, 3);
+        assert_eq!(config.rescan.limit, Some(0));
+        assert!(config.rescan.filter_sql.is_empty());
+    }
 
-        let misplaced = format!("rescan_first = true\n{BASE_CONFIG}");
-        assert!(toml::from_str::<Config>(&misplaced).is_err());
+    #[test]
+    fn first_port_outside_range_is_still_scanned() {
+        let raw = r#"
+postgres_uri = "postgres://localhost/matscan"
+rate = 1000
+
+[target]
+addr = "matscan"
+port = 1337
+protocol_version = 47
+
+[scanner]
+enabled = true
+port_range = { min = 25566, max = 25570 }
+first_port = 25565
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.scanner.extra_port_ranges(), vec![(25566, 25570)]);
+        assert_eq!(config.scanner.all_port_ranges(), vec![(25565, 25570)]);
+        assert_eq!(config.scanner.extra_port_count(), 5);
+    }
+
+    #[test]
+    fn invalid_port_range_is_rejected() {
+        let raw = r#"
+postgres_uri = "postgres://localhost/matscan"
+rate = 1000
+
+[target]
+addr = "matscan"
+port = 1337
+protocol_version = 47
+
+[scanner]
+enabled = true
+port_range = { min = 25570, max = 25565 }
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert!(config.scanner.validate().is_err());
     }
 }

@@ -19,13 +19,19 @@ pub enum Sort {
     Oldest,
 }
 
-pub async fn get_ranges(database: &Database, opts: &RescanConfig) -> eyre::Result<Vec<ScanRange>> {
-    let mut ranges = FxHashSet::default();
-
-    // Saved servers are rescanned at the start of every scan cycle; the old
-    // rescan_every_secs minimum-age filter is intentionally not applied.
+fn build_query_sql(opts: &RescanConfig, current_pass: u64) -> String {
     let mut qb: QueryBuilder<'_, Postgres> =
         QueryBuilder::new("SELECT ip, port FROM servers WHERE TRUE");
+    if opts.confirmed_within_passes > 0 {
+        // Only servers confirmed during the previous completed passes. The
+        // current pass is excluded so an interrupted pass does not feed itself.
+        let min_pass = current_pass
+            .saturating_sub(opts.confirmed_within_passes)
+            .max(1);
+        qb.push(format!(
+            " AND last_confirmed_pass >= {min_pass} AND last_confirmed_pass < {current_pass}"
+        ));
+    }
     if let Some(last_ping_ago_max_secs) = opts.last_ping_ago_max_secs {
         qb.push(format!(
             " AND last_pinged > NOW() - INTERVAL '{} seconds'",
@@ -42,12 +48,6 @@ pub async fn get_ranges(database: &Database, opts: &RescanConfig) -> eyre::Resul
         qb.push(format!(" AND last_time_player_online > NOW() - INTERVAL '{players_online_ago_max_secs} seconds'"));
     }
 
-    let mut aliased_ips_to_allowed_port = database
-        .shared
-        .lock()
-        .aliased_ips_to_allowed_port
-        .to_owned();
-
     let sort = opts.sort.unwrap_or(Sort::Random);
 
     match sort {
@@ -58,11 +58,27 @@ pub async fn get_ranges(database: &Database, opts: &RescanConfig) -> eyre::Resul
             qb.push(" ORDER BY last_pinged");
         }
     }
-    if let Some(limit) = opts.limit {
+    if let Some(limit) = opts.limit.filter(|limit| *limit > 0) {
         qb.push(format!(" LIMIT {limit}"));
     }
 
-    let sql = qb.into_sql();
+    qb.into_sql()
+}
+
+pub async fn get_ranges(
+    database: &Database,
+    opts: &RescanConfig,
+    current_pass: u64,
+) -> eyre::Result<Vec<ScanRange>> {
+    let mut ranges = FxHashSet::default();
+
+    let mut aliased_ips_to_allowed_port = database
+        .shared
+        .lock()
+        .aliased_ips_to_allowed_port
+        .to_owned();
+
+    let sql = build_query_sql(opts, current_pass);
     debug!("Doing rescan query with SQL: {sql}");
     let mut rows = sqlx::query(&sql).fetch(&database.pool);
 
@@ -114,4 +130,52 @@ pub async fn get_ranges(database: &Database, opts: &RescanConfig) -> eyre::Resul
     }
 
     Ok(ranges.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pass_filter_uses_completed_passes_only() {
+        let opts = RescanConfig {
+            confirmed_within_passes: 1,
+            ..Default::default()
+        };
+        let sql = build_query_sql(&opts, 5);
+        assert!(sql.contains("last_confirmed_pass >= 4 AND last_confirmed_pass < 5"));
+
+        let opts = RescanConfig {
+            confirmed_within_passes: 3,
+            ..Default::default()
+        };
+        assert!(build_query_sql(&opts, 5).contains("last_confirmed_pass >= 2 AND last_confirmed_pass < 5"));
+
+        let opts = RescanConfig {
+            confirmed_within_passes: 0,
+            ..Default::default()
+        };
+        assert!(!build_query_sql(&opts, 5).contains("last_confirmed_pass"));
+    }
+
+    #[test]
+    fn limit_and_filter_are_optional() {
+        let opts = RescanConfig {
+            limit: Some(0),
+            filter_sql: String::new(),
+            ..Default::default()
+        };
+        let sql = build_query_sql(&opts, 5);
+        assert!(!sql.contains("LIMIT"));
+        assert!(!sql.contains("online_players"));
+
+        let opts = RescanConfig {
+            limit: Some(10),
+            filter_sql: "online_players >= 1".to_string(),
+            ..Default::default()
+        };
+        let sql = build_query_sql(&opts, 5);
+        assert!(sql.contains("LIMIT 10"));
+        assert!(sql.contains("AND online_players >= 1"));
+    }
 }

@@ -101,7 +101,9 @@ impl ProcessableProtocol for protocols::Minecraft {
             maybe_log_sniped(&shared, &config, target, &db, &ping_res);
         }
 
-        insert_server_to_db(&db, &target, &ping_res).await
+        let pass = shared.lock().scan_pass;
+        let allowed_port = config.scanner.first_port;
+        insert_server_to_db(&db, &target, &ping_res, pass, allowed_port).await
     }
 }
 
@@ -251,6 +253,8 @@ pub async fn insert_server_to_db(
     db: &Database,
     target: &SocketAddrV4,
     r: &PingResponse,
+    confirmed_pass: u64,
+    allowed_port: u16,
 ) -> eyre::Result<()> {
     let mut is_aliased_server = false;
     {
@@ -297,8 +301,7 @@ pub async fn insert_server_to_db(
         let target = *target;
         tokio::spawn(async move {
             let _ = db
-                // for now, assume 25565 is the only allowed port. might change this in the future.
-                .add_to_ips_with_aliased_servers(*target.ip(), 25565)
+                .add_to_ips_with_aliased_servers(*target.ip(), allowed_port)
                 .await;
         });
         bail!("Aliased server: {target:?}");
@@ -323,6 +326,7 @@ pub async fn insert_server_to_db(
     qb.field("ip", PgU32(target.ip().to_bits()));
     qb.field("port", PgU16(target.port()));
     qb.field("last_pinged", now);
+    qb.field("last_confirmed_pass", confirmed_pass as i64);
     qb.field("is_online_mode", r.is_online_mode);
     qb.field("favicon_hash", r.favicon_hash);
     qb.field("description_json", r.description_json.clone());

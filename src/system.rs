@@ -189,10 +189,21 @@ mod tests {
         assert_eq!(config.web.bind_addr, "127.0.0.1:8080");
         assert!(config.web.enabled);
         assert!(config.scanner.enabled);
-        assert!(config.scanner.rescan_first);
+        assert_eq!(
+            config.scanner.port_range,
+            crate::config::PortRangeConfig {
+                min: 25565,
+                max: 25565,
+            }
+        );
+        assert_eq!(config.scanner.first_port, 25565);
+        assert!(config.scanner.require_first_port);
+        assert!(config.rescan.enabled);
+        assert_eq!(config.rescan.confirmed_within_passes, 1);
+        assert!(config.rescan.limit.is_none());
+        assert!(config.rescan.filter_sql.is_empty());
         assert_eq!(config.sleep_secs, Some(0));
         assert_eq!(config.rate, 100_000);
-        assert_eq!(config.packet_limit_pps, 0);
         assert_eq!(config.p0f, crate::config::P0fProfile::Windows);
         assert!(matches!(
             config.source_port,

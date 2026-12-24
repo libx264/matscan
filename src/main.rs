@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     str::FromStr,
     sync::{
@@ -26,14 +27,13 @@ use matscan::{
         targets::{Ipv4Range, Ipv4Ranges, ScanRange, ScanRanges},
     },
     scanner_status::ScannerStatus,
-    strategies::{ScanStrategy, SweepChunk, SweepState, rescan, target_budget},
+    strategies::{PassState, ScanStrategy, rescan},
     system::{self, DEFAULT_CONFIG_PATH},
     terminal_colors::*,
     tracing::init_tracing,
     web::{self, WebServer},
 };
 use parking_lot::{Mutex, RwLock};
-use rand::seq::SliceRandom;
 use tracing::info;
 
 #[tokio::main]
@@ -93,6 +93,7 @@ async fn main() -> eyre::Result<()> {
         config_file_path.as_os_str().to_string_lossy()
     );
     let config: Config = toml::from_str(&fs::read_to_string(&config_file_path)?)?;
+    config.scanner.validate()?;
 
     init_tracing(&config);
     info!("Logging initialized");
@@ -126,12 +127,6 @@ async fn main() -> eyre::Result<()> {
     let database = Database::connect(&config.postgres_uri).await?;
 
     eprintln!("p0f spoofing profile: {:?}", config.p0f);
-    if config.packet_limit_pps > 0 {
-        eprintln!(
-            "packet limit: {} pps (configured rate: {} pps)",
-            config.packet_limit_pps, config.rate
-        );
-    }
 
     if config.fingerprinting.enabled {
         eprintln!(
@@ -173,7 +168,7 @@ async fn main() -> eyre::Result<()> {
         total_new_on_default_port: 0,
         revived: 0,
         results: 0,
-
+        scan_pass: 0,
         is_processing: false,
     }));
 
@@ -518,110 +513,136 @@ async fn run_scanner_loop(
     protocol: Arc<RwLock<Box<dyn protocols::Protocol>>>,
     minecraft_protocol: protocols::Minecraft,
 ) -> eyre::Result<()> {
-    let mut sweep_state = SweepState::load();
+    let mut pass_state = PassState::load();
     let only_scan_addr = ctx.config.debug.only_scan_addr;
-    let rescan_first = ctx.config.scanner.rescan_first;
 
     while !stop.load(Ordering::Relaxed) && !has_ended.load(Ordering::Relaxed) {
         let start_time = Instant::now();
-
-        let mut rescan_ranges: Vec<ScanRange> = Vec::new();
-        let mut main_ranges: Vec<ScanRange> = Vec::new();
-        let mut sweep_chunk: Option<SweepChunk> = None;
+        let pass = pass_state.pass;
+        ctx.shared_process_data.lock().scan_pass = pass;
 
         println!("chosen strategy: {:?}", ScanStrategy::AllIpv4);
         *protocol.write() = Box::new(minecraft_protocol.clone());
 
+        let mut cycle_packets_sent: u64;
+        let mut processing_time = Duration::ZERO;
+        let cycle_completed;
+
         if let Some(addr) = only_scan_addr {
-            main_ranges.push(ScanRange::single(*addr.ip(), addr.port()));
+            let result = send_phases(
+                &ctx,
+                vec![ScanRanges::new(vec![ScanRange::single(
+                    *addr.ip(),
+                    addr.port(),
+                )])],
+                &stop,
+                true,
+            )
+            .await;
+            cycle_packets_sent = result.packets_sent;
+            processing_time = result.processing_time;
+            cycle_completed = result.completed;
         } else {
-            let budget = target_budget(&ctx.config);
-            let mut rescan_count: u64 = 0;
+            let scanner = &ctx.config.scanner;
+            let mut phases = Vec::new();
 
-            if rescan_first {
+            if ctx.config.rescan.enabled {
                 let rescan_start = Instant::now();
-                let mut all_rescan_ranges = Vec::new();
-                for rescan_config in [
-                    &ctx.config.rescan,
-                    &ctx.config.rescan2,
-                    &ctx.config.rescan3,
-                    &ctx.config.rescan4,
-                    &ctx.config.rescan5,
-                ] {
-                    if rescan_config.enabled {
-                        all_rescan_ranges.extend(
-                            rescan::get_ranges(&ctx.database, rescan_config).await?,
-                        );
-                    }
-                }
-
-                // Saved servers are rescanned first in every cycle. Reserve at
-                // least half of the cycle budget for the guaranteed IPv4 sweep
-                // so a huge server table can never starve full IPv4 coverage.
-                let rescan_budget = budget / 2;
-                let selected_rescan =
-                    take_ranges_within_budget(all_rescan_ranges, rescan_budget);
-                rescan_count = selected_rescan
-                    .iter()
-                    .map(|range| range.count() as u64)
-                    .sum();
+                let ranges = rescan::get_ranges(&ctx.database, &ctx.config.rescan, pass).await?;
+                let count: u64 = ranges.iter().map(|range| range.count() as u64).sum();
                 println!(
-                    "rescan phase: {rescan_count} targets from saved servers (query took {:?})",
+                    "rescan phase: {count} targets from saved servers (query took {:?})",
                     rescan_start.elapsed()
                 );
-                rescan_ranges = selected_rescan;
+                phases.push(ScanRanges::new(ranges));
             } else {
-                println!("rescan phase: skipped (scanner.rescan_first = false)");
+                println!("rescan phase: disabled");
             }
 
-            let main_budget = budget.saturating_sub(rescan_count);
-            if let Some(chunk) = sweep_state.next_chunk(main_budget) {
-                let percent = (u64::from(chunk.end) + 1) as f64
-                    / (1u64 << 32) as f64
-                    * 100.0;
-                println!(
-                    "ipv4 sweep: cycle {} {} - {} ({} IPs, {:.2}% of cycle)",
-                    chunk.cycle,
-                    std::net::Ipv4Addr::from(chunk.start),
-                    std::net::Ipv4Addr::from(chunk.end),
-                    chunk.len(),
-                    percent,
-                );
-                main_ranges.push(chunk.to_scan_range(25565));
-                sweep_chunk = Some(chunk);
-            } else if budget == 0 {
-                println!(
-                    "ipv4 sweep: scan budget is 0 (rate or scan_duration_secs is 0), not making progress"
-                );
-            }
-        }
+            if scanner.require_first_port && !scanner.extra_port_ranges().is_empty() {
+                phases.push(ScanRanges::new(full_ipv4_ranges(&[(
+                    scanner.first_port,
+                    scanner.first_port,
+                )])));
+                let first_result = send_phases(&ctx, phases, &stop, true).await;
+                cycle_packets_sent = first_result.packets_sent;
+                processing_time = processing_time + first_result.processing_time;
 
-        if stop.load(Ordering::Relaxed) || has_ended.load(Ordering::Relaxed) {
-            break;
-        }
-
-        let completed = perform_scan(
-            &ctx,
-            vec![
-                ScanRanges::new(rescan_ranges),
-                ScanRanges::new(main_ranges),
-            ],
-            Some(ScanStrategy::AllIpv4),
-            start_time,
-            &stop,
-        )
-        .await;
-
-        if let Some(chunk) = sweep_chunk {
-            if completed {
-                sweep_state.advance(chunk);
-                if let Err(err) = sweep_state.save() {
-                    eprintln!("failed to save IPv4 sweep state: {err:#}");
+                if first_result.completed
+                    && !stop.load(Ordering::Relaxed)
+                    && !has_ended.load(Ordering::Relaxed)
+                {
+                    let responsive_ips = ctx
+                        .database
+                        .confirmed_ips_on_port(pass, scanner.first_port)
+                        .await?;
+                    if responsive_ips.is_empty() {
+                        println!(
+                            "extra ports phase: no IPs answered on first port {}",
+                            scanner.first_port
+                        );
+                        cycle_completed = true;
+                    } else {
+                        let extra_intervals = scanner.extra_port_ranges();
+                        let extra_ranges = ranges_for_ips(&responsive_ips, &extra_intervals);
+                        let extra_count: usize =
+                            extra_ranges.iter().map(ScanRange::count).sum();
+                        println!(
+                            "extra ports phase: {extra_count} targets on {} IPs (ports {extra_intervals:?})",
+                            responsive_ips.len()
+                        );
+                        let extra_result = send_phases(
+                            &ctx,
+                            vec![ScanRanges::new(extra_ranges)],
+                            &stop,
+                            false,
+                        )
+                        .await;
+                        cycle_packets_sent += extra_result.packets_sent;
+                        processing_time = processing_time + extra_result.processing_time;
+                        cycle_completed = extra_result.completed;
+                    }
+                } else {
+                    cycle_completed = false;
                 }
             } else {
-                println!(
-                    "ipv4 sweep chunk was interrupted; it will be retried on the next run"
-                );
+                phases.push(ScanRanges::new(full_ipv4_ranges(
+                    &scanner.all_port_ranges(),
+                )));
+                let result = send_phases(&ctx, phases, &stop, true).await;
+                cycle_packets_sent = result.packets_sent;
+                processing_time = result.processing_time;
+                cycle_completed = result.completed;
+            }
+        }
+
+        if cycle_completed {
+            pass_state.advance();
+            if let Err(err) = pass_state.save() {
+                eprintln!("failed to save scan state: {err:#}");
+            }
+        } else {
+            println!("scan pass {pass} was interrupted; it will be retried on the next run");
+        }
+
+        {
+            let mut shared_process_data = ctx.shared_process_data.lock();
+            process_results(
+                &mut shared_process_data,
+                start_time,
+                Some(ScanStrategy::AllIpv4),
+                cycle_packets_sent,
+            );
+        }
+
+        if !stop.load(Ordering::Relaxed) && !has_ended.load(Ordering::Relaxed) {
+            let original_sleep_secs = ctx.config.sleep_secs.unwrap_or(0);
+            if original_sleep_secs > processing_time.as_secs() {
+                let sleep_secs = original_sleep_secs - processing_time.as_secs();
+                if sleep_secs > 0 {
+                    println!("sleeping for {sleep_secs} seconds");
+                    sleep_or_stop(Duration::from_secs(sleep_secs), &stop).await;
+                }
             }
         }
 
@@ -635,26 +656,31 @@ async fn run_scanner_loop(
     Ok(())
 }
 
-/// Shuffle ranges and keep as many as fit within `budget` targets.
-fn take_ranges_within_budget(mut ranges: Vec<ScanRange>, budget: u64) -> Vec<ScanRange> {
-    if budget == 0 {
-        return Vec::new();
-    }
+fn full_ipv4_ranges(port_ranges: &[(u16, u16)]) -> Vec<ScanRange> {
+    port_ranges
+        .iter()
+        .map(|&(port_start, port_end)| ScanRange {
+            ip_start: Ipv4Addr::UNSPECIFIED,
+            ip_end: Ipv4Addr::BROADCAST,
+            port_start,
+            port_end,
+        })
+        .collect()
+}
 
-    ranges.shuffle(&mut rand::rng());
-    let mut selected = Vec::new();
-    let mut used: u64 = 0;
-    for range in ranges {
-        let count = range.count() as u64;
-        if count == 0 {
-            continue;
-        }
-        if used.saturating_add(count) <= budget {
-            used += count;
-            selected.push(range);
+fn ranges_for_ips(ips: &[Ipv4Addr], port_ranges: &[(u16, u16)]) -> Vec<ScanRange> {
+    let mut ranges = Vec::with_capacity(ips.len() * port_ranges.len());
+    for &ip in ips {
+        for &(port_start, port_end) in port_ranges {
+            ranges.push(ScanRange {
+                ip_start: ip,
+                ip_end: ip,
+                port_start,
+                port_end,
+            });
         }
     }
-    selected
+    ranges
 }
 
 struct ScanContext {
@@ -681,13 +707,31 @@ async fn sleep_or_stop(duration: Duration, stop: &Arc<AtomicBool>) -> bool {
     }
 }
 
-async fn perform_scan(
+struct PhaseResult {
+    completed: bool,
+    packets_sent: u64,
+    processing_time: Duration,
+}
+
+async fn wait_for_processing(shared_process_data: &Arc<Mutex<SharedData>>) {
+    loop {
+        let idle = {
+            let shared = shared_process_data.lock();
+            shared.queue.is_empty() && !shared.is_processing
+        };
+        if idle {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn send_phases(
     ctx: &ScanContext,
     phases: Vec<ScanRanges>,
-    strategy: Option<ScanStrategy>,
-    start_time: Instant,
     stop: &Arc<AtomicBool>,
-) -> bool {
+    keep_aliased_port: bool,
+) -> PhaseResult {
     let bad_ips = Ipv4Ranges::new(
         ctx.database
             .shared
@@ -705,17 +749,21 @@ async fn perform_scan(
         count_before_exclude += ranges.count();
         ranges.apply_exclude(&ctx.exclude_ranges);
 
-        let mut default_port_ranges = Vec::new();
-        for excluded_range in ranges.apply_exclude(&bad_ips) {
-            // we still scan port 25565 on bad ips (ips that have the same
-            // server on every port)
-            default_port_ranges.push(ScanRange::single_port(
-                excluded_range.start,
-                excluded_range.end,
-                25565,
-            ));
+        if keep_aliased_port {
+            let mut default_port_ranges = Vec::new();
+            for excluded_range in ranges.apply_exclude(&bad_ips) {
+                // We still scan the first port on bad ips (ips that have the
+                // same server on every port).
+                default_port_ranges.push(ScanRange::single_port(
+                    excluded_range.start,
+                    excluded_range.end,
+                    ctx.config.scanner.first_port,
+                ));
+            }
+            ranges.extend(default_port_ranges);
+        } else {
+            ranges.apply_exclude(&bad_ips);
         }
-        ranges.extend(default_port_ranges);
 
         if ranges.count() > 0 {
             prepared_phases.push(ranges);
@@ -733,38 +781,22 @@ async fn perform_scan(
         count_before_exclude.saturating_sub(target_count)
     );
 
-    // A cycle can yield zero targets (e.g. a fully excluded sweep chunk and no
-    // eligible saved servers). ScanSession can't shuffle an empty set
-    // (PerfectRng::new asserts range != 0), so skip the send entirely.
+    // ScanSession can't shuffle an empty set (PerfectRng::new asserts
+    // range != 0), so skip the send entirely.
     if target_count == 0 {
         println!("no targets to scan, skipping");
-        {
-            let mut shared_process_data = ctx.shared_process_data.lock();
-            process_results(&mut shared_process_data, start_time, strategy, 0);
-        }
-        // Keep loop cadence when sleeps are configured so all-empty cycles
-        // don't hot-loop the DB. Never hold shared_process_data across the
-        // await: process_pings takes the same blocking lock on the single tokio
-        // worker and would deadlock the sleep timer.
-        let sleep_secs = ctx.config.sleep_secs.unwrap_or(0);
-        if sleep_secs > 0 {
-            println!("sleeping for {sleep_secs} seconds");
-            sleep_or_stop(Duration::from_secs(sleep_secs), stop).await;
-        }
-        return true;
+        return PhaseResult {
+            completed: true,
+            packets_sent: 0,
+            processing_time: Duration::ZERO,
+        };
     }
 
     // this just spews out syn packets so it doesn't need to know what protocol
     // we're using
     let session = ScanSession::new(prepared_phases);
     let mut scanner_writer = ctx.scanner_writer.clone();
-
-    let configuration_rate = ctx.config.rate;
-    let max_packets_per_second = if ctx.config.packet_limit_pps > 0 {
-        configuration_rate.min(ctx.config.packet_limit_pps)
-    } else {
-        configuration_rate
-    };
+    let max_packets_per_second = ctx.config.rate;
     let scanner_seed = ctx.scanner_seed;
     let scanner_stop = stop.clone();
     let scanner_status = ctx.scanner_status.clone();
@@ -785,36 +817,18 @@ async fn perform_scan(
     println!("waiting for processing to finish...");
 
     let processing_start = Instant::now();
-    // wait until shared_process_data.processing_count is 0
-    while ctx.shared_process_data.lock().is_processing {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_for_processing(&ctx.shared_process_data).await;
     let processing_time = processing_start.elapsed();
-    let original_sleep_secs = ctx.config.sleep_secs.unwrap_or(0);
-    // subtract the processing time from the sleep time, but skip the sleep
-    // promptly if the scanner was stopped
-    if !stop.load(Ordering::Relaxed) && original_sleep_secs > processing_time.as_secs() {
-        let sleep_secs = original_sleep_secs - processing_time.as_secs();
-        if sleep_secs > 0 {
-            println!("sleeping for {sleep_secs} seconds");
-            sleep_or_stop(Duration::from_secs(sleep_secs), stop).await;
-        }
-    }
 
     // the thread should've finished by now so it'll join instantly
     println!("joining scanner thread");
     let packets_sent = scanner_thread.join().unwrap();
 
-    let mut shared_process_data = ctx.shared_process_data.lock();
-    process_results(
-        &mut shared_process_data,
-        start_time,
-        strategy,
+    PhaseResult {
+        completed: packets_sent == target_count as u64,
         packets_sent,
-    );
-    drop(shared_process_data);
-
-    packets_sent == target_count as u64
+        processing_time,
+    }
 }
 
 /// Print the results of the scan and reset the counters.

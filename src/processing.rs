@@ -36,6 +36,10 @@ pub struct SharedData {
     pub revived: usize,
     pub results: usize,
 
+    /// Number of the scan pass currently being sent. Responses processed
+    /// while this pass is active mark servers as confirmed in it.
+    pub scan_pass: u64,
+
     /// Whether the processing task is currently processing something.
     pub is_processing: bool,
 }

@@ -546,10 +546,9 @@ impl ScanSession {
 
     /// Send every target in every phase, shuffled within each phase.
     ///
-    /// The caller sizes the phases so the whole scan fits the configured rate
-    /// budget. There is no early time-based cutoff: a chunk is either sent
-    /// completely (and its IPv4 sweep cursor can advance) or interrupted by
-    /// `stop` and retried later.
+    /// There is no early time-based cutoff: a pass is either sent completely
+    /// (and the scan pass counter advances) or interrupted by `stop` and
+    /// retried later.
     ///
     /// Stops promptly when `stop` is set. Returns the number of packets sent.
     pub fn run(

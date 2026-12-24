@@ -105,6 +105,25 @@ impl Database {
         Ok(())
     }
 
+    /// IPs that returned a valid response on `port` during `pass`.
+    pub async fn confirmed_ips_on_port(
+        &self,
+        pass: u64,
+        port: u16,
+    ) -> eyre::Result<Vec<Ipv4Addr>> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ip FROM servers WHERE last_confirmed_pass = $1 AND port = $2",
+        )
+        .bind(pass as i64)
+        .bind(PgU16(port))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Ipv4Addr::from_bits(row.get::<PgU32, _>(0).0))
+            .collect())
+    }
+
     pub async fn add_to_ips_with_aliased_servers(
         &self,
         ip: Ipv4Addr,
