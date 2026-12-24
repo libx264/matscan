@@ -31,10 +31,10 @@ pub struct Config {
 
     /// The port or range of ports that we send packets from.
     ///
-    /// The range is firewalled automatically with iptables while matscan is
-    /// running so the OS doesn't reset incoming connections; replies for
+    /// The range is firewalled automatically with iptables while the scanner
+    /// is active so the OS doesn't reset incoming connections; replies for
     /// existing connections of other programs are accepted first. The rules
-    /// are removed when matscan stops.
+    /// are removed when the scanner stops.
     ///
     /// This can be either a number like 61000 or a table like
     /// `{ min = 49152, max = 65535 }`.

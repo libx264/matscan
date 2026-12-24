@@ -4,7 +4,7 @@
 //! the binary, and a few JSON endpoints query the same Postgres database that
 //! the scanner writes to.
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, time::Duration};
 
 use axum::{
     Json, Router,
@@ -16,6 +16,10 @@ use axum::{
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder, Row};
+use tokio::{
+    sync::oneshot,
+    task::JoinHandle,
+};
 use tracing::error;
 
 use crate::database::{Database, PgU16, PgU32};
@@ -28,34 +32,72 @@ struct AppState {
     db: Database,
 }
 
-/// Serve the web interface until the process exits.
-pub async fn serve(db: Database, bind_addr: &str) -> eyre::Result<()> {
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    let local_addr = listener.local_addr()?;
-    println!("web interface listening on http://{local_addr}");
-
-    let app = Router::new()
+fn build_router(db: Database) -> Router {
+    Router::new()
         .route("/", get(index))
         .route("/api/stats", get(get_stats))
         .route("/api/servers", get(list_servers))
         .route("/api/servers/{ip}/{port}", get(get_server))
         .route("/api/players", get(search_players))
         .route("/api/players/{username}", get(get_player))
-        .with_state(AppState { db });
+        .with_state(AppState { db })
+}
 
-    axum::serve(listener, app).await?;
+/// Serve the web interface until the process exits.
+pub async fn serve(db: Database, bind_addr: &str) -> eyre::Result<()> {
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    println!("web interface listening on http://{local_addr}");
+
+    axum::serve(listener, build_router(db)).await?;
     Ok(())
 }
 
-/// Start the web interface in the background (used when `[web].enabled` is
-/// true while scanning).
-pub fn spawn_server(db: Database, bind_addr: String) {
-    tokio::spawn(async move {
-        if let Err(err) = serve(db, &bind_addr).await {
+/// A running web interface that can be stopped at runtime.
+pub struct WebServer {
+    shutdown: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+}
+
+impl WebServer {
+    pub async fn stop(mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if tokio::time::timeout(Duration::from_secs(2), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+        }
+    }
+}
+
+/// Bind and start the web interface in the background.
+pub async fn start(db: Database, bind_addr: &str) -> eyre::Result<WebServer> {
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    println!("web interface listening on http://{local_addr}");
+
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let app = build_router(db);
+        if let Err(err) = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+        {
             error!("web interface failed: {err}");
             eprintln!("web interface failed: {err}");
         }
     });
+
+    Ok(WebServer {
+        shutdown: Some(shutdown_tx),
+        task,
+    })
 }
 
 async fn index() -> Html<&'static str> {

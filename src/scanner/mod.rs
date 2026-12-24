@@ -522,6 +522,8 @@ impl ScanSession {
     /// Run the scanner for `scan_duration_secs` and then sleep for
     /// `sleep_secs`.
     ///
+    /// Stops promptly when `stop` is set.
+    ///
     /// Returns the number of packets sent.
     pub fn run(
         self,
@@ -529,6 +531,7 @@ impl ScanSession {
         scanner_writer: &mut StatelessTcpWriteHalf,
         seed: u64,
         scan_duration_secs: u64,
+        stop: Arc<AtomicBool>,
     ) -> u64 {
         // Linux nice values are per-thread: let other services win CPU
         // contention while still using all idle CPU.
@@ -552,6 +555,11 @@ impl ScanSession {
         let mut last_print_time = Instant::now();
 
         loop {
+            if stop.load(Ordering::Relaxed) {
+                println!("scanner stop requested, stopping send loop");
+                break;
+            }
+
             // print info about packets per second every 5 seconds
             let time_since_last_print = Instant::now() - last_print_time;
             if packets_sent != 0 && time_since_last_print > Duration::from_secs(5) {
@@ -587,8 +595,15 @@ impl ScanSession {
                 batch_size = target_count - packets_sent;
             }
 
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+
             // tight packet-sending loop
             for _ in 0..batch_size {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let shuffled_index = self.rng.shuffle(packets_sent);
                 let destination_addr = self.ranges.index(shuffled_index as usize);
                 trace!("sending syn to {destination_addr}");
@@ -596,6 +611,9 @@ impl ScanSession {
                 packets_sent += 1;
             }
 
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
             if packets_sent >= target_count {
                 println!("Finished sending {packets_sent} packets.");
                 break;

@@ -1,10 +1,10 @@
-use std::{fs, net::Ipv4Addr, str::FromStr};
+use std::{fs, net::Ipv4Addr, path::Path, str::FromStr};
 
 use eyre::eyre;
 
 use crate::scanner::targets::{Ipv4Range, Ipv4Ranges};
 
-pub fn parse_file(input: &str) -> eyre::Result<Ipv4Ranges> {
+pub fn parse_file(input: impl AsRef<Path>) -> eyre::Result<Ipv4Ranges> {
     let input = fs::read_to_string(input)?;
 
     parse(&input)

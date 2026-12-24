@@ -1,5 +1,6 @@
 pub mod asns;
 pub mod config;
+pub mod control;
 pub mod database;
 pub mod exclude;
 pub mod firewall;
@@ -7,6 +8,7 @@ pub mod net;
 pub mod processing;
 pub mod scanner;
 pub mod strategies;
+pub mod system;
 pub mod terminal_colors;
 pub mod tracing;
 pub mod web;

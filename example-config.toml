@@ -13,8 +13,8 @@ sleep_secs = 10
 # TCP/IP fingerprint spoofing (passive p0f-style): "windows" (Windows 10/11) or "off"
 p0f = "windows"
 
-# Outgoing source ports. The matching iptables DROP rule is installed on startup
-# and removed on shutdown automatically.
+# Outgoing source ports. The matching iptables DROP rule is installed while
+# the scanner is active and removed when it stops automatically.
 # Default is the Windows dynamic port range:
 source_port = { min = 49152, max = 65535 }
 

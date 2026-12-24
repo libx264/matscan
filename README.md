@@ -48,9 +48,32 @@ ALTER ROLE matscan superuser;
 
 To run matscan, use the following:
 ```sh
-# Run in release mode (root is required for raw sockets, iptables rules, and DB setup)
-cargo b -r && sudo target/release/matscan
+# Run in release mode (root is required for raw sockets, iptables rules, and DB setup).
+# Omit config.toml to use the system path /etc/matscan/config.toml.
+cargo b -r && sudo target/release/matscan config.toml
 ```
+
+### Systemd service and system files
+
+A systemd unit is installed as `/etc/systemd/system/matscan.service` (not enabled by default). It runs:
+
+```sh
+/usr/local/bin/matscan /etc/matscan/config.toml
+```
+
+- `/etc/matscan/config.toml` and `/etc/matscan/exclude.conf` are created automatically with default contents if either file is missing.
+- `/var/lib/matscan` is the service working directory (where `strategies.json` is stored).
+- `/usr/local/bin/matscanctl` (also available as `matscan ctl`) controls a running service and saves the change to the config file while the service stays up:
+
+```sh
+matscanctl status
+matscanctl scanner off   # stop scanning and remove its iptables rules
+matscanctl scanner on    # start scanning and install its iptables rules
+matscanctl web off       # stop the web interface
+matscanctl web on        # start the web interface
+```
+
+The scanner and web interface can be toggled independently. iptables rules are tied to the scanner being active, not to the service process: a web-only service does not touch iptables, and disabling the scanner removes the rules while the service keeps running. If the service is not running, `matscanctl` updates the config file directly.
 
 matscan sends packets from the Windows ephemeral port range (`49152-65535`) by default and can spoof its TCP/IP stack fingerprint to look like Windows 10/11 to passive fingerprinting tools such as p0f:
 ```toml
@@ -58,7 +81,7 @@ p0f = "windows" # or "off"
 source_port = { min = 49152, max = 65535 }
 ```
 
-The matching iptables `DROP` rule for the source port range is installed automatically on startup and removed when matscan stops (including Ctrl+C/SIGTERM). This prevents the kernel from replying with RST to incoming SYN-ACK packets.
+The matching iptables `DROP` rule for the source port range is installed automatically while the scanner is active and removed when the scanner stops (including Ctrl+C/SIGTERM or `matscanctl scanner off`). This prevents the kernel from replying with RST to incoming SYN-ACK packets.
 
 ### Packet rate limit
 
@@ -106,4 +129,4 @@ Other forks (`ServerOverflow/matscan`, `colorcard/matscan`, etc.) were inspected
 
 - `p0f = "windows"` (default) makes outgoing SYN packets match Windows 10/11: IPv4 TTL 128, DF with non-zero incrementing IP IDs, TCP window 64240, window scale 8, options `mss,nop,ws,nop,nop,sok`, MSS 1460. Use `p0f = "off"` to disable.
 - `source_port` defaults to `{ min = 49152, max = 65535 }` (Windows dynamic port range).
-- The matching iptables rules are added on startup and removed on normal exit, SIGINT, and SIGTERM. Incoming TCP packets to the port range are dropped (to prevent kernel RSTs), except packets belonging to `ESTABLISHED`/`RELATED` connections of other programs. This is important because Linux's ephemeral port range (`32768-60999`) overlaps the Windows range used by matscan: without the conntrack `ACCEPT` rule, replies (SYN-ACK/data) for connections opened by sing-box from ports such as `50552` would be silently dropped and its new connections would time out. There is no need to add a persistent rule manually.
+- The matching iptables rules are added when the scanner starts and removed when the scanner stops (on `matscanctl scanner off`, normal exit, SIGINT, and SIGTERM). Incoming TCP packets to the port range are dropped (to prevent kernel RSTs), except packets belonging to `ESTABLISHED`/`RELATED` connections of other programs. This is important because Linux's ephemeral port range (`32768-60999`) overlaps the Windows range used by matscan: without the conntrack `ACCEPT` rule, replies (SYN-ACK/data) for connections opened by sing-box from ports such as `50552` would be silently dropped and its new connections would time out. There is no need to add a persistent rule manually.

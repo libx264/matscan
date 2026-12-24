@@ -274,7 +274,7 @@ impl Ipv4Range {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Ipv4Ranges {
     ranges: Vec<Ipv4Range>,
 }

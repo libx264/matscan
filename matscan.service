@@ -1,0 +1,18 @@
+[Unit]
+Description=matscan Minecraft server scanner
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/matscan
+RuntimeDirectory=matscan
+StateDirectory=matscan
+ExecStart=/usr/local/bin/matscan /etc/matscan/config.toml
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+SuccessExitStatus=143 130
+
+[Install]
+WantedBy=multi-user.target

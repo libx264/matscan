@@ -2,8 +2,9 @@
 //!
 //! The kernel would reply to incoming SYN-ACK packets with RST when there is
 //! no socket listening on the spoofed source port, breaking the handshake.
-//! While matscan is running we drop incoming TCP traffic to the configured
-//! source port range, and remove the rules again on shutdown.
+//! While the scanner is active we drop incoming TCP traffic to the configured
+//! source port range, and remove the rules again when the scanner stops
+//! (including when it is toggled off at runtime with `matscanctl`).
 //!
 //! Connections belonging to other programs may legitimately use a local
 //! ephemeral port inside the scanner's range (Windows 49152-65535 overlaps
